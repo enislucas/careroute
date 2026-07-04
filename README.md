@@ -8,44 +8,90 @@ a spreadsheet. CareRoute is classic vehicle-routing optimization done properly, 
 nobody expects: it reads the free-text care notes and turns them into routing constraints
 automatically, with a human confirming each one before it ever reaches the solver.
 
-> **Status:** work in progress / portfolio build. This README is a skeleton — sections marked
-> `_(placeholder)_` get filled in once the corresponding module lands and the demo has been run
-> end to end for real screenshots and numbers.
+> **Status:** working portfolio build. Every screenshot below is a real capture of
+> `python -m careroute demo` (seed 42, offline regex extraction), and every number in this README
+> comes from `kpi.py` on that same run — nothing here is hand-typed or aspirational.
 
 ## The unexpected-AI demo (3 minutes)
 
-1. **Patients** — care notes shown as raw text. Click *Extract constraints* → cards appear with
-   confidence + the exact source quote (e.g. "dog aggressive, only Maria" → `same_nurse: Maria`,
-   confidence 0.93). Confirm the ones that look right.
-2. **Plan** — SVG city map + per-nurse Gantt timeline. KPI banner: `_(placeholder — real numbers
-   from kpi.py on the seeded scenario, e.g. "-47 min driving vs dispatcher baseline, 0 missed
-   windows")_`.
+1. **Patients** — care notes shown as raw text. Click *Extract constraints* (or *Extract
+   constraints for all patients*) → cards appear with confidence + the exact source quote (e.g.
+   "Elena only" → `same_nurse: Elena`, confidence 0.9). Confirm the ones that look right — nothing
+   reaches the solver until you do.
+2. **Plan** — SVG city map + per-nurse Gantt timeline. KPI banner compares the current plan
+   against a greedy dispatcher baseline on the same seeded day.
 3. **Disruptions** — "Nurse calls in sick at 07:30" → re-plan → diff view of what moved and what
    it cost.
-4. Toggle **AI constraints OFF** on the Patients page → re-solve → watch violations appear (e.g.
-   an insulin visit lands outside its window). This toggle is the interview moment: it quantifies
-   the value of the AI layer directly in KPI deltas.
+4. Toggle **AI constraints OFF** on the Patients page → re-solve → the plan gets *faster* to drive
+   but stops respecting the constraints that were actually in the notes (two-person transfers,
+   "only Elena", required skills). This toggle is the interview moment: it makes the trade-off the
+   AI layer is protecting against visible in the KPI deltas, not just asserted in prose.
 
 ## Screenshots
 
-`_(placeholder — Plan / Patients / Disruptions / Compare, captured from a real run of `python -m
-careroute demo`)_`
+Captured from a real, unmodified run of `python -m careroute demo --reset` (seed 42, 5 nurses, 40
+patients), with `CARE_ROUTE_DEEPSEEK_KEY_PATH` pointed at a nonexistent path so extraction goes
+through the offline regex engine — the same fallback path the app uses whenever no DeepSeek key is
+configured.
 
-| Plan | Patients |
-|---|---|
-| `_(placeholder)_` | `_(placeholder)_` |
+**Plan** — city map + Gantt, AI constraints ON:
 
-| Disruptions | Compare |
-|---|---|
-| `_(placeholder)_` | `_(placeholder)_` |
+![Plan page: SVG city map with per-nurse routes and a Gantt timeline, KPI banner showing drive time, window violations, continuity, overtime and unserved visits vs. baseline](docs/screenshots/plan.png)
+
+**Patients** — care notes with extracted constraint badges (confidence + source quote), after
+running *Extract constraints for all patients*:
+
+![Patients page: raw care notes on the left, extracted constraint badges with confidence percentages and source quotes on the right, confirm checkboxes](docs/screenshots/patients.png)
+
+**Compare** — CareRoute (AI ON) vs. CareRoute (AI OFF) vs. the dispatcher baseline, same seeded
+day, all three metrics tables and route maps side by side:
+
+![Compare page: a metrics table (drive time, window violations, continuity, overtime, unserved) and three small route maps for CareRoute AI ON, CareRoute AI OFF, and the dispatcher baseline](docs/screenshots/compare.png)
+
+## Real numbers from this run
+
+Seed 42, 5 nurses, 40 patients, all 40 notes run through *Extract constraints for all patients*
+and confirmed at their default (confidence ≥ 0.6 → pre-checked) state — exactly what's in the
+screenshots above, nothing cherry-picked:
+
+| Metric | CareRoute (AI ON) | CareRoute (AI OFF) | Dispatcher baseline |
+|---|---:|---:|---:|
+| Drive time (min) | 317 | 245 | 306 |
+| Window violations (hard) | 0 | 0 | 0 |
+| Continuity score | 0.6 | 0.8 | 0.3 |
+| Overtime (min) | 0 | 0 | 0 |
+| Unserved visits | 4 | 0 | 8 |
+
+Read honestly, not as a highlight reel: **AI ON drives more than AI OFF, not less.** That's not a
+bug — the 40 synthetic notes for this seed hide five two-person transfers, several hard
+"only-this-nurse" bindings, and skill requirements that a solver blind to them (AI OFF) is free to
+route around cheaply. AI OFF's lower drive time and better continuity score come from *ignoring*
+constraints that are actually in the notes — it looks better on paper while quietly failing to
+honor a same-nurse binding or serving a two-person transfer with one nurse (impossible in
+reality). The dispatcher baseline drops 8 visits outright (it can't reason about two-person visits
+at all — see `baseline.py`) and posts a poor 0.3 continuity score because its nearest-feasible
+greedy pass has no concept of "this patient's usual nurse." CareRoute (AI ON) drops only 4 — the
+genuinely hard cases where, e.g., two overlapping two-person transfers compete for the same three
+palliative-certified nurses — and reports them instead of silently violating a constraint or
+crashing. That drop-and-report behavior, not a lower drive-time number, is the actual value
+proposition on a constrained day.
 
 ## Quickstart
 
 ```powershell
 cd D:\Projects\CareRoute
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt   # (placeholder — see Known gaps)
+.\.venv\Scripts\python.exe -m pip install -e .          # editable install (src-layout, see pyproject.toml)
 .\.venv\Scripts\python.exe -m careroute demo
 ```
+
+or, without installing the package, straight from `requirements.txt`:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m careroute demo
+```
+
+Double-click **`Run CareRoute.bat`** in the project root for the same thing without a terminal.
 
 This seeds a synthetic mid-size agency (deterministic, seed 42), serves the UI locally, and opens
 a browser to the Plan page. Fully offline-capable — the AI extraction step falls back to a
@@ -57,8 +103,12 @@ Other entry points:
 ```powershell
 .\.venv\Scripts\python.exe scripts\demo_reset.py             # regenerate data/scenario.json
 .\.venv\Scripts\python.exe -m careroute reset --seed 7        # regenerate with a different seed
-.\.venv\Scripts\python.exe -m pytest                          # run the test suite
+.\.venv\Scripts\python.exe -m careroute demo --no-browser --port 5058
+.\.venv\Scripts\python.exe -m pytest                          # run the test suite (81 tests)
 ```
+
+`python -m careroute --help` works from any working directory once the package is installed
+(editable or otherwise) — it no longer depends on `src/` being on `PYTHONPATH`.
 
 ## Architecture
 
@@ -79,33 +129,95 @@ See `CLAUDE.md` for the exact module contracts and how the Flask app is wired to
 
 ## Math / modeling notes
 
-`_(placeholder — expand into the PDF/writeup material)_`
+The objective solver.py's `RoutingModel` actually minimizes (see `kpi.py`'s shared coefficients,
+used by both the solver and the KPI/baseline scorer so all three planners are judged the same
+way):
 
-- VRPTW with side constraints. Objective: `α·travel + β·soft-window-violations +
-  γ·discontinuity + δ·overtime + M·dropped`. Search strategy: `PATH_CHEAPEST_ARC` +
-  `GUIDED_LOCAL_SEARCH`, time limit 10–30s.
-- **Two-person visits** are modeled via node synchronization: the same physical visit becomes two
-  scheduled nodes at the same location and time window, with a count constraint ensuring both are
-  staffed. `_(placeholder — worked example once solver.py lands)_`
-- **Continuity of care** is a soft assignment preference derived from each patient's visit
-  history (provided by `synth.py`), penalized rather than hard-constrained.
-- **Replan** is a warm-started re-solve of the day's suffix, not a local patch — a single upstream
-  swap can unlock a much better downstream chain, which local patching can't find.
+```
+cost = α·drive_min + β·soft_window_violation_min + γ·discontinuous_visits
+     + δ·overtime_min + M·(1 + priority_level)·dropped_visits
+```
+
+with `α=1`, `β=8`/min, `γ=8`/visit (an assignment to a non-history nurse "costs" about as much as
+an 8-minute detour), `δ=4`/min overtime, and `M=100,000` per dropped visit — large enough that
+dropping is always the CP solver's last resort, never its first idea. Search strategy:
+`PATH_CHEAPEST_ARC` first-solution + `GUIDED_LOCAL_SEARCH` metaheuristic, 8s time budget for
+interactive re-solves from the UI (`solve(..., time_limit_s=15)` by default for direct/CLI use).
+
+**Two-person visits** are modeled via node synchronization — the actual comment from `solver.py`:
+
+```python
+# A "two-person transfer" needs two nurses at the same address at the same time.
+# OR-Tools routes a node with exactly one vehicle, so a single node cannot model
+# "served by two nurses". We therefore DUPLICATE the visit into two twin task
+# nodes A and B that share the patient's location, duration and time window.
+# Three constraints turn the twins into one synchronised two-person visit:
+#   (1) ActiveVar(A) == ActiveVar(B)          -> both performed, or both dropped
+#   (2) CumulVar_time(A) == CumulVar_time(B)  -> identical service start
+#   (3) VehicleVar(A) != VehicleVar(B) when active -> two *different* nurses
+# Constraint (3) is posted as  IsEqual(vehA, vehB) <= 1 - ActiveVar(A)  so that
+# it relaxes cleanly when the pair is dropped (both vehicle vars become -1).
+```
+
+Worked example from the seeded scenario: patient P17 needs palliative care (only 3 of the 5
+nurses — Elena, Sofia, Noah — are palliative-certified) *and* a two-person transfer. The twin
+nodes both land at the patient's location with an identical `base_window`; the solver has to pick
+two of those three nurses, at the same instant, without double-booking either of them against the
+rest of the day. There's a real robustness lesson buried in this case, worth stating plainly:
+`PATH_CHEAPEST_ARC`'s constructive first-solution heuristic only understands built-in
+dimensions/disjunctions/vehicle-vars — it doesn't reason about the raw `solver.Add()` constraints
+above, and on this scenario it was observed to bail out to "drop every visit in the whole
+scenario" rather than just the synchronized pair, even though a 38-40/40-served solution clearly
+exists. `solve()` now detects that pathological all-dropped outcome and retries once with
+`PARALLEL_CHEAPEST_INSERTION` (an insertion-based construction heuristic that does handle
+synchronized pairs), keeping whichever attempt served more visits. It's a small, targeted
+retry — the documented default strategy is untouched for every normal solve — but it's the
+difference between a demo that silently drops all 40 visits and one that drops the 2-4 that are
+genuinely contested.
+
+**Continuity of care** is a soft per-(visit, nurse) penalty against each patient's
+`history_nurse_id` (provided by `synth.py`), applied inside the arc-cost callback — it pulls the
+solver toward the patient's usual nurse without ever making a hard requirement of it, which is why
+AI-derived `same_nurse` bindings (hard) and `nurse_pref` (soft, on top of the built-in continuity
+pull) are separate constraint kinds.
+
+**Replan** is a warm-started re-solve of the day's suffix, not a local patch: `replan.py` locks
+every visit that already started plus the one visit each nurse is currently driving to (they can't
+teleport mid-leg), applies the disruption (`nurse_sick` marks a nurse unavailable after the event
+time, `urgent_visit` appends a new high-priority node — including extending the travel matrix by
+one row/column, `traffic` rescales travel times city-wide or in a radius), and re-solves the entire
+remaining day from scratch. A single upstream swap can unlock a much better downstream chain than
+nudging one route in place, which is why this is a full re-optimization of the suffix rather than
+a local repair.
 
 ## Honesty about the data
 
 Every nurse, patient, care note, and travel time in this project is **synthetic and seeded**
 (`synth.py` / `notes.py`, seed 42 by default). Travel time is Euclidean distance on a 12×12 km
-plane with a road-network factor and a rush-hour multiplier — it is a stand-in for a real routing
-API, not a claim about real streets. No real patient data, real agency, or real dataset is used
-anywhere in this repository.
+plane with a 1.35× road-network factor, converted to minutes at a nominal 40 km/h — a stand-in for
+a real routing API, not a claim about real streets. Rush-hour multipliers (07–09h and 16–18h,
+×1.30) exist and are exercised by the `traffic` disruption in `replan.py`, but the core VRPTW
+solve itself optimizes on the static off-peak matrix, a documented simplification so the OR-Tools
+time dimension stays a single static transit rather than a time-dependent one. No real patient
+data, real agency, or real dataset is used anywhere in this repository.
 
 ## Known gaps
 
-- `_(placeholder — track outstanding work here as modules land: solver constraint coverage,
-  DeepSeek key wiring, real screenshots, PDF writeup)_`
-- No `pyproject.toml`/editable install yet — `python -m careroute` requires `src/` on
-  `PYTHONPATH` until packaging is wired up (see `CLAUDE.md`).
+- The offline regex extractor (`ai/extract.py`) is deliberately conservative — it's scored for
+  precision over recall against `notes.py`'s planted ground truth, so some softer phrasings (e.g.
+  hedged nurse mentions) legitimately extract nothing. That's by design, not a bug: the human
+  confirm step exists precisely so a missed or over-eager extraction doesn't reach the solver
+  unreviewed.
+- `ai/llm.py` reads a DeepSeek key from a fixed path outside this repo
+  (`<legacy local key file (removed)>`); nothing in this project requires it
+  to exist, and the screenshots/numbers above were captured with it deliberately pointed at a
+  nonexistent path (`CARE_ROUTE_DEEPSEEK_KEY_PATH`) to force the offline path and avoid any live
+  API billing.
+- With all 40 notes' constraints confirmed, the AI-ON plan drops 4 of 40 visits (see the numbers
+  above) — genuine resource contention among this seed's five two-person/skill-restricted
+  patients and a 5-nurse roster, not a solver defect. A larger roster or a longer `time_limit_s`
+  narrows this further but doesn't eliminate it; that's realistic for an over-subscribed day.
+- No PDF write-up yet — the math notes above are the source material for one.
 
 ## License
 

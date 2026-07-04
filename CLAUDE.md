@@ -158,14 +158,13 @@ Two pure functions, no Flask dependency, easy to unit-test standalone:
 .\.venv\Scripts\python.exe -m careroute reset --seed 7
 ```
 
-**Packaging gap:** there is currently no `pyproject.toml`/`setup.cfg` and no
-editable install, so `python -m careroute` only resolves if `src/` is on
-`PYTHONPATH` (or the package has been `pip install -e .`'d). That file isn't
-owned by this agent's file list — whoever wires up `requirements.txt` /
-packaging / `git init` for the whole repo should add it (src-layout,
-`packages = ["careroute"]`, `package-dir = {"" = "src"}`). The test suite
-works around this itself via `tests/conftest.py` inserting `src/` onto
-`sys.path`; `scripts/demo_reset.py` does the same for direct execution.
+**Packaging:** `pyproject.toml` (root, src-layout, `careroute = "careroute.__main__:main"`
+console script) is in place and the project venv has it `pip install -e .`'d, so
+`python -m careroute --help` / `careroute --help` resolve from any cwd without
+`src/` on `PYTHONPATH`. The test suite still doesn't rely on the install —
+`tests/conftest.py` inserts `src/` onto `sys.path` itself (so tests keep working even
+mid-refactor, before a `pip install -e .` has been re-run), and `scripts/demo_reset.py`
+does the same for direct execution.
 
 ## Adding a new page
 
