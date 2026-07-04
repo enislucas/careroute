@@ -1,0 +1,5 @@
+# CareRoute runtime + dev dependencies (Python 3.12)
+ortools==9.15.6755      # VRPTW RoutingModel core (solver.py)
+Flask==3.1.3            # web UI (app.py)
+requests==2.34.2        # DeepSeek JSON-mode calls (ai/llm.py); regex fallback offline
+pytest==9.1.1           # test suite

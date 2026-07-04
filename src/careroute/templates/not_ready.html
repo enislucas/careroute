@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CareRoute — assembling</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <main class="page page--narrow">
+    <div class="card not-ready">
+      <h1>CareRoute is still assembling</h1>
+      <p>
+        This UI is built against fixed module contracts (<code>synth</code>, <code>notes</code>,
+        <code>ai.extract</code>, <code>solver</code>, <code>baseline</code>, <code>replan</code>,
+        <code>kpi</code>) that are developed independently. One of them isn't in place yet, or
+        raised an error while loading:
+      </p>
+      <pre class="not-ready__error">{{ error }}</pre>
+      <details>
+        <summary>Full traceback</summary>
+        <pre class="not-ready__trace">{{ trace }}</pre>
+      </details>
+      <p>Refresh once the missing module lands — no restart needed.</p>
+    </div>
+  </main>
+</body>
+</html>

@@ -1,0 +1,36 @@
+{% macro kpi_banner(rows, caption) %}
+<section class="kpi-banner" aria-label="{{ caption }}">
+  <h2 class="kpi-banner__caption">{{ caption }}</h2>
+  <div class="kpi-banner__tiles">
+    {% for row in rows %}
+      <div class="stat-tile">
+        <div class="stat-tile__label">{{ row.label }}</div>
+        <div class="stat-tile__value">{{ row.main }}{% if row.unit %}<span class="stat-tile__unit">{{ row.unit }}</span>{% endif %}</div>
+        {% if row.delta_fmt %}
+          <div class="stat-tile__delta {{ 'stat-tile__delta--good' if row.good else ('stat-tile__delta--bad' if row.good is sameas false else '') }}">
+            {{ row.delta_fmt }}{{ row.unit }} vs baseline ({{ row.base }})
+          </div>
+        {% else %}
+          <div class="stat-tile__delta stat-tile__delta--muted">baseline {{ row.base }}</div>
+        {% endif %}
+      </div>
+    {% endfor %}
+  </div>
+</section>
+{% endmacro %}
+
+{% macro constraint_badge(badge) %}
+<div class="badge badge--{{ badge.kind }}">
+  <div class="badge__row">
+    <span class="badge__kind">{{ badge.kind_label }}</span>
+    <span class="badge__source badge__source--{{ badge.source }}">{{ 'AI' if badge.source == 'ai' else 'rules' }}</span>
+    <span class="badge__confidence" title="Extraction confidence">{{ badge.confidence_pct }}%</span>
+  </div>
+  {% if badge.quote %}<blockquote class="badge__quote">&ldquo;{{ badge.quote }}&rdquo;</blockquote>{% endif %}
+  {% if badge.params %}
+    <ul class="badge__params">
+      {% for k, v in badge.params.items() %}<li><span>{{ k }}</span>: {{ v }}</li>{% endfor %}
+    </ul>
+  {% endif %}
+</div>
+{% endmacro %}

@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+{% from "_macros.html" import kpi_banner, constraint_badge %}
+{% block title %}Patients{% endblock %}
+{% block content %}
+  <div class="page-head">
+    <h1>Patients &amp; care notes</h1>
+    <p class="page-head__sub">
+      Raw notes on the left, extracted routing constraints on the right. Nothing reaches the
+      solver until you confirm it.
+    </p>
+  </div>
+
+  <section class="card ai-toggle-card">
+    <div class="ai-toggle-card__row">
+      <div>
+        <h2>AI constraints</h2>
+        <p class="muted">
+          This is the interview moment: toggle the extracted constraints off and re-solve to see
+          what a plan without them costs — missed windows, worse continuity, more overtime.
+        </p>
+      </div>
+      <form method="post" action="{{ url_for('toggle_ai') }}">
+        <input type="hidden" name="next" value="{{ url_for('patients_page') }}">
+        <button type="submit" class="switch {{ 'switch--on' if ai_enabled else 'switch--off' }}">
+          AI constraints: {{ 'ON' if ai_enabled else 'OFF' }} — click to turn {{ 'off' if ai_enabled else 'on' }}
+        </button>
+      </form>
+    </div>
+    {{ kpi_banner(kpi_rows, plan_label + " vs baseline") }}
+  </section>
+
+  <div class="patients-toolbar">
+    <form method="post" action="{{ url_for('extract_all') }}">
+      <button type="submit" class="btn btn--secondary">Extract constraints for all patients</button>
+    </form>
+  </div>
+
+  <div class="patient-grid">
+    {% for c in cards %}
+      {% set p = c.patient %}
+      <article class="card patient-card" id="patient-{{ p.id }}">
+        <header class="patient-card__head">
+          <h3>{{ p.name }}</h3>
+          <span class="chip">{{ p.care_type }}</span>
+          <span class="chip chip--muted">{{ p.duration_min }} min</span>
+        </header>
+        <p class="patient-card__meta">
+          Window {{ '%02d:%02d'|format(p.base_window[0] // 60, p.base_window[0] % 60) }}–{{ '%02d:%02d'|format(p.base_window[1] // 60, p.base_window[1] % 60) }}
+          {% if p.required_skills %} &middot; skills: {{ p.required_skills|join(', ') }}{% endif %}
+          {% if p.history_nurse_id %} &middot; usual nurse: {{ p.history_nurse_id }}{% endif %}
+          {% if p.flags %} &middot; {{ p.flags|join(', ') }}{% endif %}
+        </p>
+
+        <blockquote class="care-note">{{ c.note }}</blockquote>
+
+        {% if not c.has_badges %}
+          <form method="post" action="{{ url_for('extract_constraints', patient_id=p.id) }}">
+            <button type="submit" class="btn">Extract constraints</button>
+          </form>
+        {% else %}
+          <form method="post" action="{{ url_for('confirm_constraints', patient_id=p.id) }}" class="confirm-form">
+            {% for badge in c.badges %}
+              <label class="confirm-row">
+                <input type="checkbox" name="confirm_{{ badge.idx }}" {{ 'checked' if badge.confirmed }}>
+                {{ constraint_badge(badge) }}
+              </label>
+            {% endfor %}
+            <div class="confirm-form__actions">
+              <button type="submit" class="btn">Save confirmations</button>
+              <button type="submit" formaction="{{ url_for('extract_constraints', patient_id=p.id) }}" class="btn btn--ghost">
+                Re-extract
+              </button>
+            </div>
+          </form>
+        {% endif %}
+      </article>
+    {% endfor %}
+  </div>
+{% endblock %}

@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% from "_macros.html" import kpi_banner %}
+{% block title %}Plan{% endblock %}
+{% block content %}
+  <div class="page-head">
+    <h1>Today's plan</h1>
+    <p class="page-head__sub">{{ plan_label }} &middot; {{ scenario.nurses|length }} nurses &middot; {{ scenario.patients|length }} patients</p>
+  </div>
+
+  {{ kpi_banner(kpi_rows, "CareRoute vs dispatcher baseline") }}
+
+  {% if dropped %}
+    <div class="alert alert--warning">
+      <strong>{{ dropped|length }} visit(s) unserved.</strong>
+      The solver drops rather than fails: better a reported gap than an infeasible day.
+    </div>
+  {% endif %}
+
+  <div class="grid-2">
+    <section class="card">
+      <h2>City map</h2>
+      <p class="muted">Depot (★), patients sized by visit duration, one route per nurse. Hover any mark for detail.</p>
+      <div class="viz-frame">{{ map_svg|safe }}</div>
+      {{ legend_html|safe }}
+    </section>
+
+    <section class="card">
+      <h2>Nurse timelines</h2>
+      <p class="muted">Dashed lead-ins are travel/wait time before a visit's window opens.</p>
+      <div class="viz-frame viz-frame--scroll">{{ gantt_svg|safe }}</div>
+    </section>
+  </div>
+
+  <p class="hint">
+    Constraints toggle lives on the <a href="{{ url_for('patients_page') }}">Patients</a> page — flip
+    "AI constraints" off there to watch this plan re-solve without them.
+  </p>
+{% endblock %}

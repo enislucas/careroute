@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% from "_macros.html" import kpi_banner %}
+{% block title %}Disruptions{% endblock %}
+{% block content %}
+  <div class="page-head">
+    <h1>Disruptions</h1>
+    <p class="page-head__sub">
+      Re-plan the rest of the day from a chosen minute: completed/en-route visits lock in place,
+      the event applies, and the suffix re-solves. Full re-optimization beats local patching
+      because a single swap upstream can unlock a much better downstream chain.
+    </p>
+  </div>
+
+  <section class="card">
+    <h2>Trigger an event</h2>
+    <div class="disruption-buttons">
+      <form method="post" action="{{ url_for('apply_disruption') }}" class="disruption-mini">
+        <input type="hidden" name="type" value="nurse_sick">
+        <label>Nurse
+          <select name="nurse_id">
+            {% for n in nurses %}<option value="{{ n.id }}">{{ n.name }}</option>{% endfor %}
+          </select>
+        </label>
+        <label>At <input type="text" name="at_hhmm" value="07:30" pattern="[0-9]{2}:[0-9]{2}" size="5"></label>
+        <button type="submit" class="btn btn--danger">Nurse calls in sick</button>
+      </form>
+
+      <form method="post" action="{{ url_for('apply_disruption') }}" class="disruption-mini">
+        <input type="hidden" name="type" value="urgent_visit">
+        <label>Name <input type="text" name="name" value="Urgent add-on" size="14"></label>
+        <label>x_km <input type="number" step="0.1" name="x_km" value="6.0" size="4"></label>
+        <label>y_km <input type="number" step="0.1" name="y_km" value="6.0" size="4"></label>
+        <label>Duration <input type="number" name="duration_min" value="20" size="3"> min</label>
+        <label>Care type <input type="text" name="care_type" value="general" size="10"></label>
+        <label>Skills <input type="text" name="required_skills" placeholder="wound_care, insulin" size="16"></label>
+        <label>At <input type="text" name="at_hhmm" value="12:00" pattern="[0-9]{2}:[0-9]{2}" size="5"></label>
+        <button type="submit" class="btn btn--danger">Add urgent visit</button>
+      </form>
+
+      <form method="post" action="{{ url_for('apply_disruption') }}" class="disruption-mini">
+        <input type="hidden" name="type" value="traffic">
+        <label>Factor <input type="number" step="0.1" name="factor" value="1.5" size="3"></label>
+        <label>From <input type="text" name="at_hhmm" value="15:00" pattern="[0-9]{2}:[0-9]{2}" size="5"></label>
+        <button type="submit" class="btn btn--danger">Traffic spike</button>
+      </form>
+    </div>
+    <p class="hint">
+      Disruption events currently plug into the fixed <code>{type, params, at_min}</code> shape;
+      see CLAUDE.md for the exact <code>params</code> keys this form sends per event type.
+    </p>
+  </section>
+
+  {% if disruption %}
+    <section class="card">
+      <h2>Result: {{ disruption.event.type.replace('_', ' ') }} at {{ '%02d:%02d'|format(disruption.event.at_min // 60, disruption.event.at_min % 60) }}</h2>
+
+      {% if diff_kpi_rows %}{{ kpi_banner(diff_kpi_rows, "After re-plan vs before") }}{% endif %}
+
+      <h3>Diff</h3>
+      {% if disruption.diff %}
+        <ul class="diff-list">
+          {% for line in disruption.diff %}<li>{{ line }}</li>{% endfor %}
+        </ul>
+      {% else %}
+        <p class="muted">No changes reported.</p>
+      {% endif %}
+
+      <div class="grid-2">
+        <div>
+          <h3>Map after re-plan</h3>
+          <div class="viz-frame">{{ map_svg|safe }}</div>
+          {{ legend_html|safe }}
+        </div>
+        <div>
+          <h3>Timeline after re-plan</h3>
+          <div class="viz-frame viz-frame--scroll">{{ gantt_svg|safe }}</div>
+        </div>
+      </div>
+    </section>
+  {% endif %}
+{% endblock %}

@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}Compare{% endblock %}
+{% block content %}
+  <div class="page-head">
+    <h1>Compare</h1>
+    <p class="page-head__sub">
+      Same seeded day, three planners: the OR-Tools solver with AI-extracted constraints, the same
+      solver with none of them, and a greedy nearest-feasible dispatcher standing in for a human
+      planner. All three see the same confirmed constraints except the "AI OFF" column.
+    </p>
+  </div>
+
+  <div class="table-scroll">
+    <table class="compare-table">
+      <thead>
+        <tr>
+          <th scope="col">Metric</th>
+          {% for col in columns %}<th scope="col">{{ col.label }}</th>{% endfor %}
+        </tr>
+      </thead>
+      <tbody>
+        {% for key, label, unit, higher_better in metrics %}
+          <tr>
+            <th scope="row">{{ label }}{% if unit %} <span class="muted">({{ unit }})</span>{% endif %}</th>
+            {% for col in columns %}
+              <td>{{ fmt(kpis.get(col.key, {}).get(key)) }}</td>
+            {% endfor %}
+          </tr>
+        {% endfor %}
+        <tr>
+          <th scope="row">Unserved (map)</th>
+          {% for col in columns %}<td>{{ col.dropped_n }}</td>{% endfor %}
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="grid-3">
+    {% for col in columns %}
+      <section class="card">
+        <h2>{{ col.label }}</h2>
+        <div class="viz-frame">{{ col.map_svg|safe }}</div>
+      </section>
+    {% endfor %}
+  </div>
+{% endblock %}

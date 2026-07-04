@@ -1,0 +1,538 @@
+"""CareRoute Flask UI.
+
+Wires together the contract modules (``synth``, ``notes``, ``ai.extract``,
+``solver``, ``baseline``, ``replan``, ``kpi``) behind a small in-memory
+demo state. Every contract module is imported *lazily* (inside a function,
+by dotted name via :mod:`importlib`) so that:
+
+* ``import careroute.app`` never fails just because a sibling module isn't
+  written yet (other agents are landing those concurrently), and
+* tests can swap in stub modules via ``sys.modules`` without the real
+  implementations existing at all.
+
+State model (single-process, in-memory — this is a local demo app, not a
+multi-user service):
+
+* ``STATE['scenario']``        — the synth.scenario() dict (persisted to
+  ``data/scenario.json`` so a restart doesn't reshuffle the city).
+* ``STATE['notes']``           — notes.corpus() output, keyed by patient id.
+* ``STATE['extracted']``       — patient_id -> list of constraint dicts as
+  returned by ai.extract.constraints(), each augmented with a local-only
+  ``confirmed`` flag (the human-confirm step from the spec). When flattened
+  for the solver (see ``flatten_confirmed_constraints()``), a top-level
+  ``patient_id`` key is added (from the dict key it's stored under) since
+  ``kpi.normalize_constraints()`` needs it and ``extract.constraints()``'s
+  contract doesn't include it (each call is already scoped to one patient).
+  The app never invents or rewrites anything *inside* ``params`` itself.
+* ``STATE['ai_enabled']``      — the "AI constraints ON/OFF" toggle.
+* ``STATE['plans']``           — cache of the three plans compared
+  throughout the UI: ``careroute_ai``, ``careroute_no_ai``, ``baseline``.
+* ``STATE['kpis']``            — kpi.compare() over those three plans.
+* ``STATE['disruption']``      — the most recent replan.apply() result, if
+  any, for the Disruptions page.
+"""
+
+from __future__ import annotations
+
+import importlib
+import threading
+import traceback
+from pathlib import Path
+
+from flask import Flask, redirect, render_template, request, url_for
+
+from careroute import svgmap
+
+# --------------------------------------------------------------------------
+# paths & constants
+# --------------------------------------------------------------------------
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+DATA_DIR = PROJECT_ROOT / "data"
+SCENARIO_PATH = DATA_DIR / "scenario.json"
+
+DEFAULT_SEED = 42
+DEFAULT_N_NURSES = 5
+DEFAULT_N_PATIENTS = 40
+SOLVE_TIME_LIMIT_S = 8  # snappy interactive re-solves; CLI/tests may pass more
+
+KIND_LABELS = {
+    "time_window": "Time window",
+    "skill": "Required skill",
+    "two_person": "Two-person visit",
+    "same_nurse": "Same nurse required",
+    "nurse_pref": "Nurse preference",
+    "priority": "Priority",
+}
+
+# (state key, display label, unit, higher-is-better)
+KPI_METRICS = [
+    ("drive_min", "Drive time", "min", False),
+    ("window_violations", "Window violations", "", False),
+    ("continuity", "Continuity score", "", True),
+    ("overtime_min", "Overtime", "min", False),
+    ("unserved", "Unserved visits", "", False),
+]
+
+PLAN_LABELS = {
+    "careroute_ai": "CareRoute (AI ON)",
+    "careroute_no_ai": "CareRoute (AI OFF)",
+    "baseline": "Dispatcher baseline",
+}
+
+_state_lock = threading.RLock()
+
+STATE = {
+    "scenario": None,
+    "notes": None,
+    "notes_by_patient": {},
+    "roster": [],
+    "extracted": {},
+    "ai_enabled": True,
+    "plans": {},
+    "kpis": {},
+    "disruption": None,
+    "_error": None,
+}
+
+
+# --------------------------------------------------------------------------
+# lazy contract-module access
+# --------------------------------------------------------------------------
+
+def _lazy(modname: str):
+    return importlib.import_module(modname)
+
+
+def _synth():
+    return _lazy("careroute.synth")
+
+
+def _notes_mod():
+    return _lazy("careroute.notes")
+
+
+def _extract_mod():
+    return _lazy("careroute.ai.extract")
+
+
+def _solver_mod():
+    return _lazy("careroute.solver")
+
+
+def _baseline_mod():
+    return _lazy("careroute.baseline")
+
+
+def _replan_mod():
+    return _lazy("careroute.replan")
+
+
+def _kpi_mod():
+    return _lazy("careroute.kpi")
+
+
+# --------------------------------------------------------------------------
+# state helpers
+# --------------------------------------------------------------------------
+
+def flatten_confirmed_constraints() -> list:
+    """All confirmed constraints across all patients, as dicts shaped like
+    ai.extract.constraints() returned them, with one addition: a top-level
+    ``patient_id`` key.
+
+    The fixed contract for ``ai.extract.constraints()`` returns constraints
+    with no ``patient_id`` field (each call is already scoped to one
+    patient) — but ``solver.solve()``/``kpi.normalize_constraints()`` need
+    to know which patient a constraint in the merged, whole-scenario list
+    belongs to, and look it up via ``params.get("patient_id") or
+    c.get("patient_id")``. The app is the thing that called
+    ``extract.constraints(text, patient_id, roster)`` per patient in the
+    first place, so it is the one place that knows the association; we
+    attach it here rather than inventing/rewriting anything inside
+    ``params``. The app-local ``confirmed`` bookkeeping flag is stripped
+    back out."""
+    out = []
+    for patient_id, entries in STATE["extracted"].items():
+        for entry in entries:
+            if entry.get("confirmed"):
+                clean = {k: v for k, v in entry.items() if k != "confirmed"}
+                clean.setdefault("patient_id", patient_id)
+                out.append(clean)
+    return out
+
+
+def recompute_plans(time_limit_s: int = SOLVE_TIME_LIMIT_S) -> None:
+    scenario = STATE["scenario"]
+    if scenario is None:
+        return
+    solver = _solver_mod()
+    baseline = _baseline_mod()
+    kpi = _kpi_mod()
+    confirmed = flatten_confirmed_constraints()
+
+    plan_ai = solver.solve(scenario, confirmed, time_limit_s=time_limit_s)
+    plan_no_ai = solver.solve(scenario, [], time_limit_s=time_limit_s)
+    plan_baseline = baseline.solve(scenario, confirmed)
+
+    plans = {
+        "careroute_ai": plan_ai,
+        "careroute_no_ai": plan_no_ai,
+        "baseline": plan_baseline,
+    }
+    STATE["plans"] = plans
+    STATE["kpis"] = kpi.compare(plans, scenario)
+
+
+def ensure_state(force_regenerate: bool = False, seed: int = DEFAULT_SEED) -> None:
+    """Load (or generate) the scenario + notes and make sure plans exist.
+    Idempotent and cheap once populated; safe to call at the top of every
+    request."""
+    with _state_lock:
+        if STATE["scenario"] is not None and not force_regenerate:
+            return
+
+        synth = _synth()
+        notes_mod = _notes_mod()
+
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        if force_regenerate or not SCENARIO_PATH.exists():
+            scenario = synth.scenario(seed=seed, n_nurses=DEFAULT_N_NURSES, n_patients=DEFAULT_N_PATIENTS)
+            synth.save(scenario, path=str(SCENARIO_PATH))
+        else:
+            scenario = synth.load(path=str(SCENARIO_PATH))
+
+        corpus = notes_mod.corpus(scenario, seed=seed)
+
+        STATE["scenario"] = scenario
+        STATE["notes"] = corpus
+        STATE["notes_by_patient"] = {n["patient_id"]: n for n in corpus}
+        STATE["roster"] = [n["id"] for n in scenario.get("nurses", [])]
+        STATE["extracted"] = {p["id"]: [] for p in scenario.get("patients", [])}
+        STATE["ai_enabled"] = True
+        STATE["disruption"] = None
+
+        recompute_plans()
+
+
+def current_main_plan() -> dict:
+    key = "careroute_ai" if STATE["ai_enabled"] else "careroute_no_ai"
+    return STATE["plans"].get(key, {})
+
+
+def current_main_key() -> str:
+    return "careroute_ai" if STATE["ai_enabled"] else "careroute_no_ai"
+
+
+# --------------------------------------------------------------------------
+# KPI formatting
+# --------------------------------------------------------------------------
+
+def _fmt_num(v):
+    if v is None:
+        return "—"
+    if isinstance(v, bool):
+        return str(v)
+    if isinstance(v, float):
+        if abs(v - round(v)) < 1e-9:
+            return f"{int(round(v))}"
+        return f"{v:.1f}"
+    return str(v)
+
+
+def build_kpi_rows(kpis: dict, main_key: str, base_key: str = "baseline") -> list:
+    main = (kpis or {}).get(main_key, {}) or {}
+    base = (kpis or {}).get(base_key, {}) or {}
+    rows = []
+    for key, label, unit, higher_better in KPI_METRICS:
+        mv, bv = main.get(key), base.get(key)
+        delta = None
+        good = None
+        if isinstance(mv, (int, float)) and not isinstance(mv, bool) and isinstance(bv, (int, float)) and not isinstance(bv, bool):
+            delta = mv - bv
+            if delta != 0:
+                good = (delta > 0) if higher_better else (delta < 0)
+        delta_fmt = None
+        if isinstance(delta, (int, float)):
+            delta_fmt = f"{delta:+.1f}" if abs(delta - round(delta)) > 1e-9 else f"{int(round(delta)):+d}"
+        rows.append(
+            {
+                "key": key,
+                "label": label,
+                "unit": unit,
+                "main": _fmt_num(mv),
+                "base": _fmt_num(bv),
+                "delta_fmt": delta_fmt,
+                "good": good,
+            }
+        )
+    return rows
+
+
+# --------------------------------------------------------------------------
+# app factory
+# --------------------------------------------------------------------------
+
+def create_app() -> Flask:
+    app = Flask(__name__)
+    app.config["JSON_SORT_KEYS"] = False
+
+    def guard():
+        """Populate state before any page renders; show a friendly
+        'still building' screen instead of a stack trace if a sibling
+        contract module isn't ready yet."""
+        try:
+            ensure_state()
+        except Exception as exc:  # contract modules land concurrently
+            return render_template(
+                "not_ready.html",
+                error=f"{type(exc).__name__}: {exc}",
+                trace=traceback.format_exc(),
+            )
+        return None
+
+    @app.get("/healthz")
+    def healthz():
+        return {"status": "ok"}
+
+    @app.get("/")
+    def index():
+        return redirect(url_for("plan_page"))
+
+    @app.get("/plan")
+    def plan_page():
+        err = guard()
+        if err:
+            return err
+        scenario = STATE["scenario"]
+        main_key = current_main_key()
+        plan = STATE["plans"].get(main_key, {})
+        return render_template(
+            "plan.html",
+            scenario=scenario,
+            plan=plan,
+            dropped=plan.get("dropped") or [],
+            map_svg=svgmap.render_map(scenario, plan),
+            gantt_svg=svgmap.render_gantt(scenario, plan),
+            legend_html=svgmap.legend_html(scenario, plan),
+            kpi_rows=build_kpi_rows(STATE["kpis"], main_key),
+            ai_enabled=STATE["ai_enabled"],
+            plan_label=PLAN_LABELS[main_key],
+        )
+
+    @app.get("/patients")
+    def patients_page():
+        err = guard()
+        if err:
+            return err
+        scenario = STATE["scenario"]
+        patients = scenario.get("patients", [])
+        cards = []
+        for p in patients:
+            pid = p["id"]
+            note = STATE["notes_by_patient"].get(pid, {}).get("text", "")
+            entries = STATE["extracted"].get(pid, [])
+            badges = []
+            for i, entry in enumerate(entries):
+                badges.append(
+                    {
+                        "idx": i,
+                        "kind": entry.get("kind"),
+                        "kind_label": KIND_LABELS.get(entry.get("kind"), entry.get("kind", "constraint")),
+                        "params": entry.get("params", {}),
+                        "confidence": entry.get("confidence"),
+                        "confidence_pct": round(float(entry.get("confidence") or 0) * 100),
+                        "quote": entry.get("quote", ""),
+                        "source": entry.get("source", "rules"),
+                        "confirmed": entry.get("confirmed", False),
+                    }
+                )
+            cards.append({"patient": p, "note": note, "badges": badges, "has_badges": bool(entries)})
+        main_key = current_main_key()
+        return render_template(
+            "patients.html",
+            scenario=scenario,
+            cards=cards,
+            ai_enabled=STATE["ai_enabled"],
+            kpi_rows=build_kpi_rows(STATE["kpis"], main_key),
+            plan_label=PLAN_LABELS[main_key],
+        )
+
+    @app.post("/patients/<patient_id>/extract")
+    def extract_constraints(patient_id):
+        err = guard()
+        if err:
+            return err
+        scenario = STATE["scenario"]
+        note = STATE["notes_by_patient"].get(patient_id, {})
+        text = note.get("text", "")
+        extract = _extract_mod()
+        raw = extract.constraints(text, patient_id, STATE["roster"])
+        entries = []
+        for c in raw:
+            entry = dict(c)
+            entry["confirmed"] = bool((c.get("confidence") or 0) >= 0.6)
+            entries.append(entry)
+        STATE["extracted"][patient_id] = entries
+        recompute_plans()
+        return redirect(url_for("patients_page", _anchor=f"patient-{patient_id}"))
+
+    @app.post("/patients/extract-all")
+    def extract_all():
+        err = guard()
+        if err:
+            return err
+        extract = _extract_mod()
+        for p in STATE["scenario"].get("patients", []):
+            pid = p["id"]
+            if STATE["extracted"].get(pid):
+                continue  # don't clobber existing confirm choices
+            note = STATE["notes_by_patient"].get(pid, {})
+            raw = extract.constraints(note.get("text", ""), pid, STATE["roster"])
+            entries = []
+            for c in raw:
+                entry = dict(c)
+                entry["confirmed"] = bool((c.get("confidence") or 0) >= 0.6)
+                entries.append(entry)
+            STATE["extracted"][pid] = entries
+        recompute_plans()
+        return redirect(url_for("patients_page"))
+
+    @app.post("/patients/<patient_id>/confirm")
+    def confirm_constraints(patient_id):
+        err = guard()
+        if err:
+            return err
+        entries = STATE["extracted"].get(patient_id, [])
+        for i, entry in enumerate(entries):
+            entry["confirmed"] = f"confirm_{i}" in request.form
+        recompute_plans()
+        return redirect(url_for("patients_page", _anchor=f"patient-{patient_id}"))
+
+    @app.post("/toggle-ai")
+    def toggle_ai():
+        err = guard()
+        if err:
+            return err
+        STATE["ai_enabled"] = not STATE["ai_enabled"]
+        dest = request.form.get("next") or request.referrer or url_for("patients_page")
+        return redirect(dest)
+
+    @app.get("/disruptions")
+    def disruptions_page():
+        err = guard()
+        if err:
+            return err
+        scenario = STATE["scenario"]
+        disruption = STATE["disruption"]
+        map_svg = gantt_svg = legend = None
+        diff_kpi_rows = None
+        if disruption:
+            new_plan = disruption["new_plan"]
+            map_svg = svgmap.render_map(scenario, new_plan)
+            gantt_svg = svgmap.render_gantt(scenario, new_plan)
+            legend = svgmap.legend_html(scenario, new_plan)
+            diff_kpi_rows = build_kpi_rows(disruption["kpis"], "after", "before")
+        return render_template(
+            "disruptions.html",
+            scenario=scenario,
+            nurses=scenario.get("nurses", []),
+            disruption=disruption,
+            map_svg=map_svg,
+            gantt_svg=gantt_svg,
+            legend_html=legend,
+            diff_kpi_rows=diff_kpi_rows,
+            ai_enabled=STATE["ai_enabled"],
+        )
+
+    @app.post("/disruptions/apply")
+    def apply_disruption():
+        err = guard()
+        if err:
+            return err
+        scenario = STATE["scenario"]
+        event_type = request.form.get("type", "traffic")
+        at_min = _hhmm_to_min(request.form.get("at_hhmm", "07:30"))
+
+        if event_type == "nurse_sick":
+            params = {"nurse_id": request.form.get("nurse_id")}
+        elif event_type == "urgent_visit":
+            skills = [s.strip() for s in (request.form.get("required_skills") or "").split(",") if s.strip()]
+            params = {
+                "id": f"urgent-{abs(hash(request.form.get('name', 'urgent'))) % 10000}",
+                "name": request.form.get("name") or "Urgent add-on",
+                "x_km": float(request.form.get("x_km") or 6.0),
+                "y_km": float(request.form.get("y_km") or 6.0),
+                "care_type": request.form.get("care_type") or "general",
+                "duration_min": int(request.form.get("duration_min") or 20),
+                "required_skills": skills,
+                "base_window": [at_min, at_min + int(request.form.get("window_span_min") or 120)],
+            }
+        else:  # traffic
+            params = {"factor": float(request.form.get("factor") or 1.5)}
+
+        event = {"type": event_type, "params": params, "at_min": at_min}
+
+        base_plan = current_main_plan()
+        replan = _replan_mod()
+        kpi = _kpi_mod()
+        new_plan, diff = replan.apply(scenario, base_plan, event)
+        kpis = kpi.compare({"before": base_plan, "after": new_plan}, scenario)
+
+        STATE["disruption"] = {
+            "event": event,
+            "new_plan": new_plan,
+            "diff": diff,
+            "kpis": kpis,
+        }
+        return redirect(url_for("disruptions_page"))
+
+    @app.get("/compare")
+    def compare_page():
+        err = guard()
+        if err:
+            return err
+        scenario = STATE["scenario"]
+        plans = STATE["plans"]
+        columns = []
+        for key in ("careroute_ai", "careroute_no_ai", "baseline"):
+            plan = plans.get(key, {})
+            columns.append(
+                {
+                    "key": key,
+                    "label": PLAN_LABELS[key],
+                    "map_svg": svgmap.render_map(scenario, plan, width=360, height=300),
+                    "dropped_n": len(plan.get("dropped") or []),
+                }
+            )
+        return render_template(
+            "compare.html",
+            scenario=scenario,
+            columns=columns,
+            metrics=KPI_METRICS,
+            kpis=STATE["kpis"],
+            plan_labels=PLAN_LABELS,
+            fmt=_fmt_num,
+        )
+
+    @app.post("/reset")
+    def reset_demo():
+        seed = int(request.form.get("seed") or DEFAULT_SEED)
+        ensure_state(force_regenerate=True, seed=seed)
+        return redirect(url_for("plan_page"))
+
+    return app
+
+
+def _hhmm_to_min(s: str) -> int:
+    try:
+        h, m = s.split(":")
+        return int(h) * 60 + int(m)
+    except Exception:
+        return 450
+
+
+# Convenience module-level app for `flask run` / WSGI servers. Does NOT
+# eagerly touch the contract modules — ensure_state() only runs on first
+# request, inside guard().
+app = create_app()
