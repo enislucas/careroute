@@ -84,7 +84,38 @@ def solve(scenario: dict, constraints: Optional[List[dict]] = None,
     entry is ``{'patient_id', 'start_min', 'end_min', 'fix_time'}``; a simple
     list of patient ids per nurse is also accepted.  Locked visits are pinned to
     that nurse (and, when ``fix_time``, to their original start time).
+
+    Primary search: PATH_CHEAPEST_ARC + GUIDED_LOCAL_SEARCH (see module
+    docstring). PATH_CHEAPEST_ARC's construction heuristic doesn't reason
+    about the raw ``solver.Add`` side-constraints used for two-person
+    synchronisation (it only understands dimensions/disjunctions/vehicle
+    vars natively) — on some instances it can bail out to the trivial
+    "drop everything" solution instead of the two-person pair alone, even
+    though a solution serving nearly everyone exists. When that happens
+    (every patient dropped, despite there being patients to serve) we
+    retry once with PARALLEL_CHEAPEST_INSERTION, whose insertion-based
+    construction does handle synchronised pairs, and keep whichever
+    attempt actually served more visits. This costs nothing in the common
+    case (only the pathological all-dropped outcome triggers the retry).
     """
+    patients = scenario.get("patients", [])
+    plan = _solve_once(
+        scenario, constraints, time_limit_s, locked,
+        routing_enums_pb2.FirstSolutionStrategy.PATH_CHEAPEST_ARC,
+    )
+    if patients and len(plan.get("dropped") or []) == len(patients):
+        fallback = _solve_once(
+            scenario, constraints, time_limit_s, locked,
+            routing_enums_pb2.FirstSolutionStrategy.PARALLEL_CHEAPEST_INSERTION,
+        )
+        if len(fallback.get("dropped") or []) < len(plan.get("dropped") or []):
+            plan = fallback
+    return plan
+
+
+def _solve_once(scenario: dict, constraints: Optional[List[dict]], time_limit_s: float,
+                 locked: Optional[dict], first_solution_strategy) -> dict:
+    """One solve attempt with a given first-solution strategy. See ``solve()``."""
     start_wall = time.time()
     patients = scenario["patients"]
     nurses = scenario["nurses"]
@@ -254,7 +285,7 @@ def solve(scenario: dict, constraints: Optional[List[dict]] = None,
 
     # ---- search parameters -------------------------------------------------
     params = pywrapcp.DefaultRoutingSearchParameters()
-    params.first_solution_strategy = routing_enums_pb2.FirstSolutionStrategy.PATH_CHEAPEST_ARC
+    params.first_solution_strategy = first_solution_strategy
     params.local_search_metaheuristic = routing_enums_pb2.LocalSearchMetaheuristic.GUIDED_LOCAL_SEARCH
     secs = max(1, int(round(time_limit_s)))
     params.time_limit.FromSeconds(secs)

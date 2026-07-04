@@ -207,7 +207,11 @@ def ensure_state(force_regenerate: bool = False, seed: int = DEFAULT_SEED) -> No
         STATE["scenario"] = scenario
         STATE["notes"] = corpus
         STATE["notes_by_patient"] = {n["patient_id"]: n for n in corpus}
-        STATE["roster"] = [n["id"] for n in scenario.get("nurses", [])]
+        # ai.extract.constraints()'s fixed contract takes nurse *names* (not
+        # ids) so it can resolve mentions like "only Maria handles" back to
+        # a roster entry (see ai/extract.py's docstring / notes.py, which
+        # builds its own name-roster the same way when writing the notes).
+        STATE["roster"] = [n["name"] for n in scenario.get("nurses", [])]
         STATE["extracted"] = {p["id"]: [] for p in scenario.get("patients", [])}
         STATE["ai_enabled"] = True
         STATE["disruption"] = None
