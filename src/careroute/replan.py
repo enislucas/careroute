@@ -160,8 +160,37 @@ def apply(scenario: dict, plan: dict, event: dict) -> Tuple[dict, List[str]]:
     time_limit = int(event.get("time_limit_s", 12))
     new_plan = solver.solve(new_scen, constraints, time_limit_s=time_limit, locked=locked)
 
+    # Work already performed before the disruption is ground truth, not a solver
+    # decision: guarantee every completed visit stays served under the same
+    # nurse and is never reported unserved/dropped (belt-and-suspenders on top
+    # of the solver's locking — see solver ``sick_vehicles``).
+    _pin_completed(new_plan, plan, at_min)
+
     diff.extend(_diff_plans(scenario, new_scen, plan, new_plan, constraints))
     return new_plan, diff
+
+
+def _pin_completed(new_plan: dict, old_plan: dict, at_min: int) -> None:
+    """Re-assert completed work in ``new_plan``.
+
+    Every visit that had already started (``start_min <= at_min``) in the
+    pre-disruption plan is a fact on the ground; it must appear in the re-solved
+    plan under the same nurse at the same time and must not sit in ``dropped``.
+    In the normal case the solver already reproduces these (they are locked), so
+    this is a no-op; it only heals a degenerate re-solve that failed to place a
+    completed visit, keeping KPIs/diff honest ('unserved' never counts finished
+    work).
+    """
+    routes = new_plan.setdefault("routes", {})
+    for nid, visits in old_plan.get("routes", {}).items():
+        route = routes.setdefault(nid, [])
+        present = {v["patient_id"] for v in route}
+        for v in visits:
+            if v["start_min"] <= at_min and v["patient_id"] not in present:
+                route.append(dict(v))
+        route.sort(key=lambda v: v["start_min"])
+    served = {v["patient_id"] for vs in routes.values() for v in vs}
+    new_plan["dropped"] = [pid for pid in new_plan.get("dropped", []) if pid not in served]
 
 
 def _diff_plans(old_scen, new_scen, old_plan, new_plan, constraints) -> List[str]:

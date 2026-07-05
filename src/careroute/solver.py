@@ -130,6 +130,15 @@ def _solve_once(scenario: dict, constraints: Optional[List[dict]], time_limit_s:
     nid_to_v = {nid: v for v, nid in enumerate(nurse_ids)}
     V = len(nurses)
 
+    # Nurses marked unavailable_after (e.g. called in sick during a replan):
+    # "sick at T" means they start NO NEW visit after T. We enforce that by
+    # forbidding these vehicles for every *unlocked* node below; their already
+    # completed visits stay pinned via ``locked``. We deliberately do NOT clamp
+    # the route-end cumul to the cutoff, because the end cumul is the
+    # depot-RETURN time after the last completed visit, and clamping it would
+    # make finished work infeasible and silently drop it (audit MAJOR).
+    sick_vehicles = {nid_to_v[nid] for nid in unavailable if nid in nid_to_v}
+
     tasks, twin_pairs, pid_to_nodes, loc_of_node, service_of_node = _build_tasks(scenario, norm)
     n_nodes = len(tasks) + 1
 
@@ -208,10 +217,12 @@ def _solve_once(scenario: dict, constraints: Optional[List[dict]], time_limit_s:
         start = routing.Start(v)
         end = routing.End(v)
         time_dim.CumulVar(start).SetRange(ss, se)
+        # NB: no cutoff clamp for sick nurses here — see ``sick_vehicles`` above.
+        # A sick nurse takes no new visits (enforced per-node), so their route
+        # ends naturally right after their last completed visit + depot return,
+        # well within ``se + max_ot``; clamping the END to the cutoff would drop
+        # a completed visit whose return-to-depot arc lands past the cutoff.
         hard_end = se + max_ot
-        cutoff = unavailable.get(nu["id"])
-        if cutoff is not None:
-            hard_end = min(hard_end, int(cutoff))
         time_dim.CumulVar(end).SetMax(hard_end)
         if se < hard_end:
             time_dim.SetCumulVarSoftUpperBound(end, se, kpi.DELTA)
@@ -241,6 +252,11 @@ def _solve_once(scenario: dict, constraints: Optional[List[dict]], time_limit_s:
             allowed = [v for v in allowed if v == bv]
         if pid in locked_map:
             allowed = [locked_map[pid]["v"]]
+        elif sick_vehicles:
+            # "sick at T" = no NEW service starts on that nurse after T. Every
+            # unlocked node is a not-yet-started visit, so forbid the sick
+            # vehicle(s) for all of them (completed visits are locked above).
+            allowed = [v for v in allowed if v not in sick_vehicles]
 
         # Restrict the serving vehicle to ``allowed`` (or -1 = unperformed).
         # Member([-1]) forces a drop when nothing is eligible -> never crashes.
