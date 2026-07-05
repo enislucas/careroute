@@ -9,8 +9,10 @@ nobody expects: it reads the free-text care notes and turns them into routing co
 automatically, with a human confirming each one before it ever reaches the solver.
 
 > **Status:** working portfolio build. Every screenshot below is a real capture of
-> `python -m careroute demo` (seed 42, offline regex extraction), and every number in this README
-> comes from `kpi.py` on that same run — nothing here is hand-typed or aspirational.
+> `python -m careroute demo` (seed 42, extraction forced through the offline regex engine via
+> `CARE_ROUTE_DEEPSEEK_KEY_PATH` — see the *Online vs offline* note under Quickstart), and every
+> number in this README comes from `kpi.py` on that same 8-second solve — nothing here is hand-typed
+> or aspirational.
 
 ## The unexpected-AI demo (3 minutes)
 
@@ -56,14 +58,28 @@ screenshots above, nothing cherry-picked:
 
 | Metric | CareRoute (AI ON) | CareRoute (AI OFF) | Dispatcher baseline |
 |---|---:|---:|---:|
-| Drive time (min) | 317 | 245 | 306 |
+| Drive time (min) | 281 | 245 | 306 |
 | Window violations (hard) | 0 | 0 | 0 |
-| Continuity score | 0.6 | 0.8 | 0.3 |
+| Continuity score | 0.5 | 0.8 | 0.3 |
 | Overtime (min) | 0 | 0 | 0 |
 | Unserved visits | 4 | 0 | 8 |
 
+> **Reproducibility / nondeterminism.** These are the numbers the app itself
+> shows at its default **8-second** solve budget, and they reproduce run-to-run
+> on reference hardware (measured identical across five consecutive offline
+> runs). The one honest caveat: the metaheuristic (`GUIDED_LOCAL_SEARCH`) stops
+> on a **wall-clock** budget, so it is only deterministic once it has *converged*.
+> On this scenario it converges by roughly the 4-second mark; below that (a 2-second
+> budget, or a much slower machine that can't finish converging inside 8 s) the
+> AI-ON plan is still improving and both varies run-to-run and reports a higher
+> drive time (~385–410 min observed at 2 s, continuity ~0.6). If you need a
+> guaranteed-stable figure on unknown hardware, give the solver more time
+> (`solve(..., time_limit_s=15)`), which lands on the converged values above.
+> Continuity is shown to one decimal as in the UI (`kpi.py` returns AI-ON 0.48,
+> AI-OFF 0.79, baseline 0.27 before rounding).
+
 Read honestly, not as a highlight reel: **AI ON drives more than AI OFF, not less.** That's not a
-bug — the 40 synthetic notes for this seed hide five two-person transfers, several hard
+bug — the 40 synthetic notes for this seed hide four two-person transfers, a dozen hard
 "only-this-nurse" bindings, and skill requirements that a solver blind to them (AI OFF) is free to
 route around cheaply. AI OFF's lower drive time and better continuity score come from *ignoring*
 constraints that are actually in the notes — it looks better on paper while quietly failing to
@@ -98,13 +114,42 @@ a browser to the Plan page. Fully offline-capable — the AI extraction step fal
 deterministic regex extractor if no DeepSeek API key is configured, so nothing here requires a
 network call to demo.
 
+### Online (DeepSeek) vs offline (regex) — which one runs
+
+The AI extractor is **online-first**: on startup `ai/llm.py` looks for a DeepSeek
+API key in a single-line file at
+
+```
+<legacy local key file (removed)>
+```
+
+(override the location with the `CARE_ROUTE_DEEPSEEK_KEY_PATH` environment
+variable). **If that key file exists, `python -m careroute demo` automatically
+uses DeepSeek** — extraction becomes a live API call (it sends each care note to
+DeepSeek) and its results are no longer deterministic. If the file is absent (or
+the key is empty/unreadable, or the call fails for any reason) it silently falls
+back to the offline regex engine. Either way a human confirms every extracted
+constraint before it reaches the solver.
+
+**To force the fully-offline, deterministic path** (what the test suite, the
+screenshots, and the numbers above all use), point the key path at somewhere
+that does not exist:
+
+```powershell
+$env:CARE_ROUTE_DEEPSEEK_KEY_PATH = 'C:\no-such-deepseek-key.txt'
+.\.venv\Scripts\python.exe -m careroute demo
+```
+
+The automated tests are always offline regardless of any key file — they call
+the extractor with `use_llm=False`.
+
 Other entry points:
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\demo_reset.py             # regenerate data/scenario.json
 .\.venv\Scripts\python.exe -m careroute reset --seed 7        # regenerate with a different seed
 .\.venv\Scripts\python.exe -m careroute demo --no-browser --port 5058
-.\.venv\Scripts\python.exe -m pytest                          # run the test suite (81 tests)
+.\.venv\Scripts\python.exe -m pytest                          # run the test suite (99 tests)
 ```
 
 `python -m careroute --help` works from any working directory once the package is installed
@@ -209,14 +254,17 @@ data, real agency, or real dataset is used anywhere in this repository.
   confirm step exists precisely so a missed or over-eager extraction doesn't reach the solver
   unreviewed.
 - `ai/llm.py` reads a DeepSeek key from a fixed path outside this repo
-  (`<legacy local key file (removed)>`); nothing in this project requires it
-  to exist, and the screenshots/numbers above were captured with it deliberately pointed at a
-  nonexistent path (`CARE_ROUTE_DEEPSEEK_KEY_PATH`) to force the offline path and avoid any live
-  API billing.
+  (`<legacy local key file (removed)>`, overridable via
+  `CARE_ROUTE_DEEPSEEK_KEY_PATH`). Nothing in this project *requires* it to exist — but if it
+  **does** exist, `python -m careroute demo` silently uses DeepSeek (online) for extraction rather
+  than the regex engine (see *Online vs offline* under Quickstart for how to force the offline
+  path). The screenshots/numbers above were captured with the key path deliberately pointed at a
+  nonexistent file to force the offline, deterministic path and avoid any live API billing.
 - With all 40 notes' constraints confirmed, the AI-ON plan drops 4 of 40 visits (see the numbers
-  above) — genuine resource contention among this seed's five two-person/skill-restricted
-  patients and a 5-nurse roster, not a solver defect. A larger roster or a longer `time_limit_s`
-  narrows this further but doesn't eliminate it; that's realistic for an over-subscribed day.
+  above) — genuine resource contention among this seed's four two-person visits, its skill-restricted
+  and hard-bound patients, and a 5-nurse roster, not a solver defect. A larger roster or a longer
+  `time_limit_s` narrows this further but doesn't eliminate it; that's realistic for an
+  over-subscribed day.
 - No PDF write-up yet — the math notes above are the source material for one.
 
 ## License
