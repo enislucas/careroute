@@ -38,11 +38,12 @@ import importlib
 import threading
 import traceback
 from pathlib import Path
+from typing import Callable, Optional
 
-from flask import Flask, redirect, render_template, request, url_for
+from flask import Flask, jsonify, redirect, render_template, request, url_for
 from werkzeug.exceptions import HTTPException
 
-from careroute import svgmap
+from careroute import jobs, svgmap
 
 APP_ID = "careroute"
 
@@ -58,6 +59,9 @@ DEFAULT_SEED = 42
 DEFAULT_N_NURSES = 5
 DEFAULT_N_PATIENTS = 40
 SOLVE_TIME_LIMIT_S = 8  # snappy interactive re-solves; CLI/tests may pass more
+REPLAN_TIME_LIMIT_S = 12  # matches replan.apply()'s own default time_limit_s;
+                          # passed explicitly so the loading screen's "up to
+                          # Ns" reassurance text can never drift from reality
 
 KIND_LABELS = {
     "time_window": "Time window",
@@ -165,7 +169,17 @@ def flatten_confirmed_constraints() -> list:
     return out
 
 
-def recompute_plans(time_limit_s: int = SOLVE_TIME_LIMIT_S) -> None:
+def recompute_plans(time_limit_s: int = SOLVE_TIME_LIMIT_S, on_stage: Optional[Callable[[str], None]] = None) -> None:
+    """Re-solve all three cached plans (AI-on / AI-off / baseline) and the
+    KPI comparison over them.
+
+    ``on_stage`` (optional) is forwarded into ``solver.solve()`` (see its
+    docstring) so a background job (see ``jobs.py`` / ``_run_job`` below)
+    can surface real solve milestones on a loading screen. The solves
+    themselves run *without* holding ``_state_lock`` -- only the final
+    STATE writes are locked -- so a concurrent page view can keep reading
+    the previous (still-consistent) cached plans while a new solve is in
+    flight, instead of blocking on this whole potentially 15s+ operation."""
     scenario = STATE["scenario"]
     if scenario is None:
         return
@@ -174,23 +188,38 @@ def recompute_plans(time_limit_s: int = SOLVE_TIME_LIMIT_S) -> None:
     kpi = _kpi_mod()
     confirmed = flatten_confirmed_constraints()
 
-    plan_ai = solver.solve(scenario, confirmed, time_limit_s=time_limit_s)
-    plan_no_ai = solver.solve(scenario, [], time_limit_s=time_limit_s)
+    plan_ai = solver.solve(scenario, confirmed, time_limit_s=time_limit_s, on_stage=on_stage)
+    plan_no_ai = solver.solve(scenario, [], time_limit_s=time_limit_s, on_stage=on_stage)
     plan_baseline = baseline.solve(scenario, confirmed)
+
+    if on_stage:
+        on_stage("Computing KPIs vs baseline...")
 
     plans = {
         "careroute_ai": plan_ai,
         "careroute_no_ai": plan_no_ai,
         "baseline": plan_baseline,
     }
-    STATE["plans"] = plans
-    STATE["kpis"] = kpi.compare(plans, scenario)
+    kpis = kpi.compare(plans, scenario)
+    with _state_lock:
+        STATE["plans"] = plans
+        STATE["kpis"] = kpis
 
 
-def ensure_state(force_regenerate: bool = False, seed: int = DEFAULT_SEED) -> None:
+def ensure_state(force_regenerate: bool = False, seed: int = DEFAULT_SEED,
+                  on_stage: Optional[Callable[[str], None]] = None) -> None:
     """Load (or generate) the scenario + notes and make sure plans exist.
     Idempotent and cheap once populated; safe to call at the top of every
-    request."""
+    request.
+
+    ``on_stage`` is forwarded to ``recompute_plans()`` and also used for
+    the (comparatively fast) generation step, for the same reason as
+    there -- see its docstring. The whole body still runs under
+    ``_state_lock`` (including the solve, when ``force_regenerate`` makes
+    this the expensive path): concurrent page views genuinely can't show
+    anything meaningful while the scenario itself is mid-regeneration, so
+    blocking them briefly is correct here, unlike the steady-state
+    re-solve case ``recompute_plans()`` optimizes for above."""
     with _state_lock:
         if STATE["scenario"] is not None and not force_regenerate:
             return
@@ -198,6 +227,8 @@ def ensure_state(force_regenerate: bool = False, seed: int = DEFAULT_SEED) -> No
         synth = _synth()
         notes_mod = _notes_mod()
 
+        if on_stage:
+            on_stage("Generating the seeded city and patients...")
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         if force_regenerate or not SCENARIO_PATH.exists():
             scenario = synth.scenario(seed=seed, n_nurses=DEFAULT_N_NURSES, n_patients=DEFAULT_N_PATIENTS)
@@ -205,6 +236,8 @@ def ensure_state(force_regenerate: bool = False, seed: int = DEFAULT_SEED) -> No
         else:
             scenario = synth.load(path=str(SCENARIO_PATH))
 
+        if on_stage:
+            on_stage("Writing synthetic care notes...")
         corpus = notes_mod.corpus(scenario, seed=seed)
 
         STATE["scenario"] = scenario
@@ -219,7 +252,7 @@ def ensure_state(force_regenerate: bool = False, seed: int = DEFAULT_SEED) -> No
         STATE["ai_enabled"] = True
         STATE["disruption"] = None
 
-        recompute_plans()
+        recompute_plans(on_stage=on_stage)
 
 
 def current_main_plan() -> dict:
@@ -301,6 +334,43 @@ def create_app() -> Flask:
             )
         return None
 
+    def _run_job(work, redirect_to: str, *, initial_stage: str = "Starting...",
+                 reassurance: Optional[str] = None):
+        """Kick off a slow operation (solve / replan / extract-all / setup)
+        via ``jobs.py`` and send the browser to a polling loading screen --
+        or, under ``app.config["TESTING"]``, run it synchronously and
+        redirect straight to the result, so the existing request/response
+        smoke-test suite (written before this async pattern existed) keeps
+        passing unchanged. See ``jobs.py``'s module docstring for the
+        request-context caveat on ``work``."""
+        if app.config.get("TESTING"):
+            jobs.run_sync(work)
+            return redirect(redirect_to)
+        job_id = jobs.start_job(
+            work, redirect_to, initial_stage=initial_stage,
+            reassurance=reassurance or "This can take a little while -- feel free to wait here.",
+        )
+        return redirect(url_for("job_loading_page", job_id=job_id))
+
+    @app.get("/jobs/<job_id>")
+    def job_loading_page(job_id):
+        job = jobs.get_job(job_id)
+        if job is None:
+            return render_template("error.html"), 404
+        return render_template("job_loading.html", job=job)
+
+    @app.get("/jobs/<job_id>/status")
+    def job_status(job_id):
+        job = jobs.get_job(job_id)
+        if job is None:
+            return jsonify({"state": "error", "stage": "", "error": "Job not found.", "redirect_to": None}), 404
+        return jsonify({
+            "state": job["state"],
+            "stage": job["stage"],
+            "error": job.get("error"),
+            "redirect_to": job.get("redirect_to"),
+        })
+
     @app.get("/healthz")
     def healthz():
         # Used by the port/launch contract to confirm "the thing on this
@@ -377,40 +447,68 @@ def create_app() -> Flask:
         err = guard()
         if err:
             return err
-        scenario = STATE["scenario"]
         note = STATE["notes_by_patient"].get(patient_id, {})
         text = note.get("text", "")
-        extract = _extract_mod()
-        raw = extract.constraints(text, patient_id, STATE["roster"])
-        entries = []
-        for c in raw:
-            entry = dict(c)
-            entry["confirmed"] = bool((c.get("confidence") or 0) >= 0.6)
-            entries.append(entry)
-        STATE["extracted"][patient_id] = entries
-        recompute_plans()
-        return redirect(url_for("patients_page", _anchor=f"patient-{patient_id}"))
+        roster = STATE["roster"]
+        redirect_to = url_for("patients_page", _anchor=f"patient-{patient_id}")
+
+        def work(set_stage):
+            set_stage("Reading the care note...")
+            extract = _extract_mod()
+            raw = extract.constraints(text, patient_id, roster)
+            entries = []
+            for c in raw:
+                entry = dict(c)
+                entry["confirmed"] = bool((c.get("confidence") or 0) >= 0.6)
+                entries.append(entry)
+            with _state_lock:
+                STATE["extracted"][patient_id] = entries
+            recompute_plans(on_stage=set_stage)
+
+        return _run_job(
+            work, redirect_to, initial_stage="Reading the care note...",
+            reassurance=(
+                "Reading one care note usually takes a few seconds, then re-solving "
+                f"routes usually takes up to {2 * SOLVE_TIME_LIMIT_S} seconds more."
+            ),
+        )
 
     @app.post("/patients/extract-all")
     def extract_all():
         err = guard()
         if err:
             return err
-        extract = _extract_mod()
-        for p in STATE["scenario"].get("patients", []):
-            pid = p["id"]
-            if STATE["extracted"].get(pid):
-                continue  # don't clobber existing confirm choices
-            note = STATE["notes_by_patient"].get(pid, {})
-            raw = extract.constraints(note.get("text", ""), pid, STATE["roster"])
-            entries = []
-            for c in raw:
-                entry = dict(c)
-                entry["confirmed"] = bool((c.get("confidence") or 0) >= 0.6)
-                entries.append(entry)
-            STATE["extracted"][pid] = entries
-        recompute_plans()
-        return redirect(url_for("patients_page"))
+        patients = list(STATE["scenario"].get("patients", []))
+        roster = STATE["roster"]
+        notes_by_patient = STATE["notes_by_patient"]
+        redirect_to = url_for("patients_page")
+
+        def work(set_stage):
+            extract = _extract_mod()
+            total = len(patients)
+            for i, p in enumerate(patients, start=1):
+                pid = p["id"]
+                if STATE["extracted"].get(pid):
+                    continue  # don't clobber existing confirm choices
+                set_stage(f"Reading care notes for everyone... ({i}/{total})")
+                note = notes_by_patient.get(pid, {})
+                raw = extract.constraints(note.get("text", ""), pid, roster)
+                entries = []
+                for c in raw:
+                    entry = dict(c)
+                    entry["confirmed"] = bool((c.get("confidence") or 0) >= 0.6)
+                    entries.append(entry)
+                with _state_lock:
+                    STATE["extracted"][pid] = entries
+            recompute_plans(on_stage=set_stage)
+
+        return _run_job(
+            work, redirect_to, initial_stage="Reading care notes for everyone...",
+            reassurance=(
+                "Reading every patient's care note usually takes about 15 seconds, "
+                f"then re-solving routes usually takes up to {2 * SOLVE_TIME_LIMIT_S} seconds more."
+            ),
+        )
 
     @app.post("/patients/<patient_id>/confirm")
     def confirm_constraints(patient_id):
@@ -420,8 +518,15 @@ def create_app() -> Flask:
         entries = STATE["extracted"].get(patient_id, [])
         for i, entry in enumerate(entries):
             entry["confirmed"] = f"confirm_{i}" in request.form
-        recompute_plans()
-        return redirect(url_for("patients_page", _anchor=f"patient-{patient_id}"))
+        redirect_to = url_for("patients_page", _anchor=f"patient-{patient_id}")
+
+        def work(set_stage):
+            recompute_plans(on_stage=set_stage)
+
+        return _run_job(
+            work, redirect_to, initial_stage="Building routing model...",
+            reassurance=f"Solving routes usually takes up to {2 * SOLVE_TIME_LIMIT_S} seconds.",
+        )
 
     @app.post("/toggle-ai")
     def toggle_ai():
@@ -485,21 +590,28 @@ def create_app() -> Flask:
         else:  # traffic
             params = {"factor": float(request.form.get("factor") or 1.5)}
 
-        event = {"type": event_type, "params": params, "at_min": at_min}
-
+        event = {"type": event_type, "params": params, "at_min": at_min, "time_limit_s": REPLAN_TIME_LIMIT_S}
         base_plan = current_main_plan()
-        replan = _replan_mod()
-        kpi = _kpi_mod()
-        new_plan, diff = replan.apply(scenario, base_plan, event)
-        kpis = kpi.compare({"before": base_plan, "after": new_plan}, scenario)
+        redirect_to = url_for("disruptions_page")
 
-        STATE["disruption"] = {
-            "event": event,
-            "new_plan": new_plan,
-            "diff": diff,
-            "kpis": kpis,
-        }
-        return redirect(url_for("disruptions_page"))
+        def work(set_stage):
+            replan = _replan_mod()
+            kpi = _kpi_mod()
+            new_plan, diff = replan.apply(scenario, base_plan, event, on_stage=set_stage)
+            set_stage("Computing KPIs vs before...")
+            kpis = kpi.compare({"before": base_plan, "after": new_plan}, scenario)
+            with _state_lock:
+                STATE["disruption"] = {
+                    "event": event,
+                    "new_plan": new_plan,
+                    "diff": diff,
+                    "kpis": kpis,
+                }
+
+        return _run_job(
+            work, redirect_to, initial_stage="Re-solving the rest of the day...",
+            reassurance=f"Re-planning the rest of the day usually takes up to {REPLAN_TIME_LIMIT_S} seconds.",
+        )
 
     @app.get("/compare")
     def compare_page():
@@ -544,21 +656,28 @@ def create_app() -> Flask:
         Generates the seeded scenario + notes and solves the first day's
         plans, then lands on the Plan page like any returning visit would."""
         seed = int(request.form.get("seed") or DEFAULT_SEED)
-        try:
-            ensure_state(force_regenerate=True, seed=seed)
-        except Exception as exc:  # contract modules land concurrently
-            return render_template(
-                "not_ready.html",
-                error=f"{type(exc).__name__}: {exc}",
-                trace=traceback.format_exc(),
-            )
-        return redirect(url_for("plan_page"))
+        redirect_to = url_for("plan_page")
+
+        def work(set_stage):
+            ensure_state(force_regenerate=True, seed=seed, on_stage=set_stage)
+
+        return _run_job(
+            work, redirect_to, initial_stage="Generating the seeded city and patients...",
+            reassurance="Setting up the demo usually takes about 10 seconds.",
+        )
 
     @app.post("/reset")
     def reset_demo():
         seed = int(request.form.get("seed") or DEFAULT_SEED)
-        ensure_state(force_regenerate=True, seed=seed)
-        return redirect(url_for("plan_page"))
+        redirect_to = url_for("plan_page")
+
+        def work(set_stage):
+            ensure_state(force_regenerate=True, seed=seed, on_stage=set_stage)
+
+        return _run_job(
+            work, redirect_to, initial_stage="Generating the seeded city and patients...",
+            reassurance="Resetting the demo usually takes about 10 seconds.",
+        )
 
     @app.errorhandler(Exception)
     def handle_unexpected_error(exc):

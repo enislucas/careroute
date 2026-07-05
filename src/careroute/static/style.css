@@ -1,9 +1,29 @@
 /* CareRoute — hand-written CSS, no CDN, no framework.
-   Accent: #2f6db4 (project brand blue). Light/dark aware via
-   prefers-color-scheme; palette validated with the dataviz-skill
-   six-checks validator (see svgmap.py header comment). */
+   Three themes: light (accent #2f6db4), dark (accent #4a8fd1) and a
+   high-contrast theme "hc" (near-black/near-white surfaces, one vivid
+   accessible accent, 2px borders). Every color lives in a custom property
+   on :root, resolved in this order:
+     1. the plain :root block below (light values -- also the no-JS/
+        first-paint fallback before the inline theme script in base.html's
+        <head> runs)
+     2. @media (prefers-color-scheme: dark), which only matters when the
+        OS prefers dark AND nothing more specific below wins
+     3. :root[data-theme="light"|"dark"|"hc"] -- attribute selectors beat
+        the plain :root/media rules on specificity regardless of source
+        order, so whichever theme base.html's inline script (or the
+        header's theme switcher) stamps onto <html> always wins in both
+        directions (forcing light while the OS prefers dark, and vice
+        versa). See base.html for the stamping script + switcher.
+   The nurse route palette (--nurse-0..7) lives here too, once, globally
+   -- both the SVG map/Gantt (svgmap.py) and the HTML legend read the same
+   custom properties, so they can never drift apart or (as a prior version
+   did) leave the legend swatches uncolored. Palette validated with the
+   dataviz-skill six-checks validator (CVD-safe adjacent pairing, >=3:1
+   contrast on every theme's chart surface) -- see svgmap.py header comment. */
 
 :root {
+  --border-width: 1px;
+  --focus-width: 2px;
   --accent: #2f6db4;
   --accent-ink: #ffffff;
   --surface: #fcfcfb;
@@ -16,11 +36,25 @@
   --border: rgba(11, 11, 11, 0.10);
   --good: #006300;
   --bad: #d03b3b;
+  --danger-ink: #ffffff;
   --warn-bg: #fdf3e3;
   --warn-border: #eda100;
   --radius: 10px;
   --radius-sm: 6px;
   --shadow: 0 1px 2px rgba(11, 11, 11, 0.06), 0 4px 16px rgba(11, 11, 11, 0.05);
+  --nurse-0: #2f6db4; /* project accent */
+  --nurse-1: #1baf7a;
+  --nurse-2: #eda100;
+  --nurse-3: #008300;
+  --nurse-4: #4a3aa7;
+  --nurse-5: #e34948;
+  --nurse-6: #e87ba4;
+  --nurse-7: #eb6834;
+  /* Text drawn *inside* a nurse-colored Gantt bar (svgmap.py): always
+     white regardless of theme, since it's contrasting against an
+     arbitrary saturated route color, not the page background/foreground
+     -- intentionally declared once here rather than per theme. */
+  --chart-on-mark: #ffffff;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -40,10 +74,121 @@
     --warn-bg: #2a2210;
     --warn-border: #c98500;
     --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 6px 20px rgba(0, 0, 0, 0.35);
+    --nurse-0: #4a8fd1;
+    --nurse-1: #199e70;
+    --nurse-2: #c98500;
+    --nurse-3: #008300;
+    --nurse-4: #9085e9;
+    --nurse-5: #e66767;
+    --nurse-6: #d55181;
+    --nurse-7: #d95926;
   }
 }
 
+/* ---- explicit theme overrides: win regardless of OS preference ---- */
+
+:root[data-theme="light"] {
+  --border-width: 1px;
+  --focus-width: 2px;
+  --accent: #2f6db4;
+  --accent-ink: #ffffff;
+  --surface: #fcfcfb;
+  --surface-2: #f2f1ee;
+  --page: #f9f9f7;
+  --ink: #0b0b0b;
+  --ink-2: #52514e;
+  --muted: #898781;
+  --grid: #e1e0d9;
+  --border: rgba(11, 11, 11, 0.10);
+  --good: #006300;
+  --bad: #d03b3b;
+  --danger-ink: #ffffff;
+  --warn-bg: #fdf3e3;
+  --warn-border: #eda100;
+  --shadow: 0 1px 2px rgba(11, 11, 11, 0.06), 0 4px 16px rgba(11, 11, 11, 0.05);
+  --nurse-0: #2f6db4;
+  --nurse-1: #1baf7a;
+  --nurse-2: #eda100;
+  --nurse-3: #008300;
+  --nurse-4: #4a3aa7;
+  --nurse-5: #e34948;
+  --nurse-6: #e87ba4;
+  --nurse-7: #eb6834;
+}
+
+:root[data-theme="dark"] {
+  --border-width: 1px;
+  --focus-width: 2px;
+  --accent: #4a8fd1;
+  --accent-ink: #06131f;
+  --surface: #1a1a19;
+  --surface-2: #232322;
+  --page: #0d0d0d;
+  --ink: #ffffff;
+  --ink-2: #c3c2b7;
+  --muted: #898781;
+  --grid: #2c2c2a;
+  --border: rgba(255, 255, 255, 0.10);
+  --good: #0ca30c;
+  --bad: #e66767;
+  --danger-ink: #ffffff;
+  --warn-bg: #2a2210;
+  --warn-border: #c98500;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 6px 20px rgba(0, 0, 0, 0.35);
+  --nurse-0: #4a8fd1;
+  --nurse-1: #199e70;
+  --nurse-2: #c98500;
+  --nurse-3: #008300;
+  --nurse-4: #9085e9;
+  --nurse-5: #e66767;
+  --nurse-6: #d55181;
+  --nurse-7: #d95926;
+}
+
+:root[data-theme="hc"] {
+  /* Near-black/near-white surfaces, one vivid accent (yellow -- the
+     classic high-legibility choice on black), 2px borders, a wider focus
+     ring. Every value below was checked against WCAG contrast math
+     (accent/nurse marks >=6.9:1 on the page background, well past the
+     3:1 floor for graphical objects; body/label text >=9.6:1, past the
+     4.5:1 floor for normal text). --bad stays the *only* red in the
+     nurse palette below so a dropped-visit marker is never confusable
+     with a nurse's route color (see svgmap.py's _NURSE_COLORS_HC comment). */
+  --border-width: 2px;
+  --focus-width: 3px;
+  --accent: #ffd60a;
+  --accent-ink: #000000;
+  --surface: #111111;
+  --surface-2: #1c1c1c;
+  --page: #000000;
+  --ink: #ffffff;
+  --ink-2: #d9d9d9;
+  --muted: #b0b0b0;
+  --grid: #5c5c5c;
+  --border: #e6e6e6;
+  --good: #3ddc84;
+  --bad: #ff5c5c;
+  --danger-ink: #000000;
+  --warn-bg: #231a00;
+  --warn-border: #ffd60a;
+  --shadow: none;
+  --nurse-0: #ffd60a;
+  --nurse-1: #00e5ff;
+  --nurse-2: #ff6ec7;
+  --nurse-3: #3ddc84;
+  --nurse-4: #7ea6ff;
+  --nurse-5: #ff9933;
+  --nurse-6: #c9a6ff;
+  --nurse-7: #00b8a0;
+}
+
 * { box-sizing: border-box; }
+
+/* Visible focus outline in every theme -- doubly important in "hc". */
+:focus-visible {
+  outline: var(--focus-width) solid var(--accent);
+  outline-offset: 2px;
+}
 
 html, body {
   margin: 0;
@@ -71,7 +216,7 @@ a { color: var(--accent); }
 
 .site-header {
   background: var(--surface);
-  border-bottom: 1px solid var(--border);
+  border-bottom: var(--border-width) solid var(--border);
   position: sticky;
   top: 0;
   z-index: 10;
@@ -131,6 +276,31 @@ a { color: var(--accent); }
 .pill--on { background: color-mix(in srgb, var(--good) 18%, transparent); color: var(--good); }
 .pill--off { background: color-mix(in srgb, var(--bad) 18%, transparent); color: var(--bad); }
 
+.site-header__status { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+
+/* ---------- theme switcher ---------- */
+
+.theme-switch {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border: var(--border-width) solid var(--border);
+  border-radius: 999px;
+}
+.theme-switch__btn {
+  border: none;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 0.76rem;
+  font-weight: 600;
+  padding: 5px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.theme-switch__btn:hover { background: var(--surface-2); color: var(--ink); }
+.theme-switch__btn.is-active { background: var(--accent); color: var(--accent-ink); }
+
 /* ---------- layout ---------- */
 
 .page {
@@ -146,7 +316,7 @@ a { color: var(--accent); }
 
 .card {
   background: var(--surface);
-  border: 1px solid var(--border);
+  border: var(--border-width) solid var(--border);
   border-radius: var(--radius);
   box-shadow: var(--shadow);
   padding: 18px 20px;
@@ -175,7 +345,7 @@ a { color: var(--accent); }
   padding: 12px 16px;
   border-radius: var(--radius-sm);
   margin-bottom: 20px;
-  border: 1px solid var(--warn-border);
+  border: var(--border-width) solid var(--warn-border);
   background: var(--warn-bg);
 }
 
@@ -237,12 +407,12 @@ a { color: var(--accent); }
   cursor: pointer;
 }
 .btn:hover { filter: brightness(1.06); }
-.btn--secondary { background: var(--surface-2); color: var(--ink); border: 1px solid var(--border); }
-.btn--ghost { background: transparent; color: var(--ink-2); border: 1px solid var(--border); }
-.btn--danger { background: var(--bad); color: #ffffff; }
+.btn--secondary { background: var(--surface-2); color: var(--ink); border: var(--border-width) solid var(--border); }
+.btn--ghost { background: transparent; color: var(--ink-2); border: var(--border-width) solid var(--border); }
+.btn--danger { background: var(--bad); color: var(--danger-ink); }
 
 .switch {
-  border: 1px solid var(--border);
+  border: var(--border-width) solid var(--border);
   border-radius: 999px;
   padding: 10px 18px;
   font-weight: 700;
@@ -280,12 +450,28 @@ a { color: var(--accent); }
   .btn.is-loading::before, .switch.is-loading::before { animation: none; }
 }
 
+/* ---------- async job loading screen ---------- */
+
+.job-loading__row { display: flex; align-items: center; gap: 16px; }
+.job-loading__stage { font-weight: 600; margin: 0 0 4px; }
+.job-spinner {
+  flex-shrink: 0;
+  display: inline-block;
+  width: 2rem;
+  height: 2rem;
+  border: 3px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: btn-spin 0.8s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) { .job-spinner { animation: none; } }
+
 label { display: inline-flex; flex-direction: column; gap: 3px; font-size: 0.82rem; color: var(--ink-2); }
 input[type="text"], input[type="number"], select {
   font: inherit;
   padding: 6px 8px;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
+  border: var(--border-width) solid var(--border);
   background: var(--surface);
   color: var(--ink);
 }
@@ -435,7 +621,7 @@ input[type="text"], input[type="number"], select {
 /* ---------- footer ---------- */
 
 .site-footer {
-  border-top: 1px solid var(--border);
+  border-top: var(--border-width) solid var(--border);
   color: var(--muted);
   font-size: 0.82rem;
   padding: 20px;

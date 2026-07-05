@@ -10,9 +10,10 @@ Signature move (portfolio-consistent): natural language → constraints → opti
 ## Stack rules
 Python 3.12, venv in project root. Flask UI (English, hand-CSS, no CDN — the map is a local SVG
 renderer, not Leaflet; optional real-map mode may be stubbed with a note). OR-Tools RoutingModel.
-DeepSeek key at `<legacy local key file (removed)>` ONLY via `ai/llm.py` with
-deterministic regex fallback; app fully functional offline. Seeded randomness. Local git repo
-prepared; NEVER push without approval.
+DeepSeek key resolved by `ai/llm.py` in order: `DEEPSEEK_API_KEY` env var -> `data/deepseek_key.txt`
+next to the app root -> legacy `<legacy local key file (removed)>` (back-compat
+fallback only) -- see `docs/SETUP-AI.md`. Deterministic regex fallback if no key resolves anywhere;
+app fully functional offline. Seeded randomness. Local git repo prepared; NEVER push without approval.
 
 ## Layout
 ```

@@ -1,8 +1,9 @@
 """DeepSeek JSON-mode client for CareRoute's AI constraint extractor.
 
 Design goals:
-  * The API key lives at ``<legacy local key file (removed)>``
-    (a single-line file). It is read once, cached, and NEVER printed/logged.
+  * The API key is looked up in a fixed order (see ``_read_key()``), read
+    once, cached, and NEVER printed/logged. See ``docs/SETUP-AI.md`` for
+    the user-facing version of this.
   * DeepSeek exposes an OpenAI-compatible Chat Completions API, so we reuse the
     already-installed ``openai`` SDK pointed at DeepSeek's base URL.
   * Every public function is failure-safe: network errors, auth errors,
@@ -20,37 +21,83 @@ from __future__ import annotations
 import json
 import os
 from functools import lru_cache
+from pathlib import Path
 from typing import Any, Optional
 
-_DEFAULT_SECRETS_PATH = r"<legacy local key file (removed)>"
+_ENV_VAR = "DEEPSEEK_API_KEY"
+_APP_KEY_FILENAME = "deepseek_key.txt"
+# Legacy shared-secrets location predating each local app getting its own
+# data/deepseek_key.txt -- kept as the last-resort fallback so a machine
+# that already had this file configured for another tool keeps working.
+_LEGACY_SECRETS_PATH = r"<legacy local key file (removed)>"
 _BASE_URL = "https://api.deepseek.com"
 _MODEL = "deepseek-chat"
 _DEFAULT_TIMEOUT_S = 12.0
 
+# CareRoute's project root: src/careroute/ai/llm.py -> parents[3] == the
+# CareRoute folder (matches app.py's PROJECT_ROOT, which is one directory
+# shallower at src/careroute/app.py -> parents[2] -- same target, different
+# depth). data/deepseek_key.txt lives there, next to Run CareRoute.bat --
+# see docs/SETUP-AI.md.
+_PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
-def _secrets_path() -> str:
+
+def _app_key_path() -> Path:
+    # Overridable for tests/tooling without touching the real data/ dir.
+    override = os.environ.get("CARE_ROUTE_APP_KEY_PATH")
+    if override:
+        return Path(override)
+    return _PROJECT_ROOT / "data" / _APP_KEY_FILENAME
+
+
+def _legacy_secrets_path() -> str:
     # Overridable for tests/tooling without touching the real secrets file.
-    return os.environ.get("CARE_ROUTE_DEEPSEEK_KEY_PATH", _DEFAULT_SECRETS_PATH)
+    return os.environ.get("CARE_ROUTE_DEEPSEEK_KEY_PATH", _LEGACY_SECRETS_PATH)
+
+
+def _clean(raw: str) -> Optional[str]:
+    """Trim whitespace and a leading UTF-8 BOM (some editors save "plain
+    text" key files with one) -- either would otherwise become part of the
+    key and silently break auth. Returns ``None`` for an empty result."""
+    text = raw.lstrip("﻿").strip()
+    return text or None
+
+
+def _read_key_from_file(path) -> Optional[str]:
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            return _clean(fh.read())
+    except OSError:
+        return None
 
 
 @lru_cache(maxsize=1)
 def _read_key() -> Optional[str]:
-    """Read & cache the DeepSeek API key. Returns None if missing/unreadable.
+    """Read & cache the DeepSeek API key. Returns None if missing/unreadable
+    everywhere. Checked in this fixed order (first hit wins):
+
+    1. the ``DEEPSEEK_API_KEY`` environment variable
+    2. ``data/deepseek_key.txt`` next to the app root (see SETUP-AI.md)
+    3. the legacy shared secrets file (back-compat only)
 
     Deliberately never raises and never returns anything that gets logged —
     callers must not print the return value.
     """
-    path = _secrets_path()
-    try:
-        with open(path, "r", encoding="utf-8") as fh:
-            key = fh.read().strip()
-    except OSError:
-        return None
-    return key or None
+    env_key = os.environ.get(_ENV_VAR)
+    if env_key:
+        cleaned = _clean(env_key)
+        if cleaned:
+            return cleaned
+
+    from_app_file = _read_key_from_file(_app_key_path())
+    if from_app_file:
+        return from_app_file
+
+    return _read_key_from_file(_legacy_secrets_path())
 
 
 def reset_cache() -> None:
-    """Forget the cached key (useful if the secrets file changes at runtime)."""
+    """Forget the cached key (useful if the key file/env var changes at runtime)."""
     _read_key.cache_clear()
 
 

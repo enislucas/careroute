@@ -116,26 +116,28 @@ network call to demo.
 
 ### Online (DeepSeek) vs offline (regex) — which one runs
 
-The AI extractor is **online-first**: on startup `ai/llm.py` looks for a DeepSeek
-API key in a single-line file at
+The AI extractor is **online-first**: on startup `ai/llm.py` looks for a DeepSeek API key, checked
+in this order (first one found wins) — see `docs/SETUP-AI.md` for the user-facing setup steps:
 
-```
-<legacy local key file (removed)>
-```
+1. the `DEEPSEEK_API_KEY` environment variable,
+2. `data\deepseek_key.txt` next to the app root (create it; never commit it — overridable for
+   tests/tooling via `CARE_ROUTE_APP_KEY_PATH`), then
+3. a legacy single-line file at `<legacy local key file (removed)>`
+   (back-compat only, overridable via `CARE_ROUTE_DEEPSEEK_KEY_PATH`).
 
-(override the location with the `CARE_ROUTE_DEEPSEEK_KEY_PATH` environment
-variable). **If that key file exists, `python -m careroute demo` automatically
-uses DeepSeek** — extraction becomes a live API call (it sends each care note to
-DeepSeek) and its results are no longer deterministic. If the file is absent (or
-the key is empty/unreadable, or the call fails for any reason) it silently falls
-back to the offline regex engine. Either way a human confirms every extracted
-constraint before it reaches the solver.
+**If any of these resolves to a key, `python -m careroute demo` automatically uses DeepSeek** —
+extraction becomes a live API call (it sends each care note to DeepSeek) and its results are no
+longer deterministic. If none resolve (or the key is empty/unreadable, or the call fails for any
+reason) it silently falls back to the offline regex engine. Either way a human confirms every
+extracted constraint before it reaches the solver.
 
-**To force the fully-offline, deterministic path** (what the test suite, the
-screenshots, and the numbers above all use), point the key path at somewhere
-that does not exist:
+**To force the fully-offline, deterministic path** (what the test suite, the screenshots, and the
+numbers above all use), make sure none of the three resolves — e.g. point every override at
+somewhere that does not exist:
 
 ```powershell
+$env:DEEPSEEK_API_KEY = ''
+$env:CARE_ROUTE_APP_KEY_PATH = 'C:\no-such-deepseek-key.txt'
 $env:CARE_ROUTE_DEEPSEEK_KEY_PATH = 'C:\no-such-deepseek-key.txt'
 .\.venv\Scripts\python.exe -m careroute demo
 ```
@@ -149,7 +151,7 @@ Other entry points:
 .\.venv\Scripts\python.exe scripts\demo_reset.py             # regenerate data/scenario.json
 .\.venv\Scripts\python.exe -m careroute reset --seed 7        # regenerate with a different seed
 .\.venv\Scripts\python.exe -m careroute demo --no-browser --port 5058
-.\.venv\Scripts\python.exe -m pytest                          # run the test suite (99 tests)
+.\.venv\Scripts\python.exe -m pytest                          # run the test suite (118 tests)
 ```
 
 `python -m careroute --help` works from any working directory once the package is installed
@@ -253,12 +255,13 @@ data, real agency, or real dataset is used anywhere in this repository.
   hedged nurse mentions) legitimately extract nothing. That's by design, not a bug: the human
   confirm step exists precisely so a missed or over-eager extraction doesn't reach the solver
   unreviewed.
-- `ai/llm.py` reads a DeepSeek key from a fixed path outside this repo
-  (`<legacy local key file (removed)>`, overridable via
-  `CARE_ROUTE_DEEPSEEK_KEY_PATH`). Nothing in this project *requires* it to exist — but if it
-  **does** exist, `python -m careroute demo` silently uses DeepSeek (online) for extraction rather
+- `ai/llm.py` resolves a DeepSeek key in order: the `DEEPSEEK_API_KEY` env var, then
+  `data/deepseek_key.txt` next to the app root, then a legacy fixed path outside this repo
+  (`<legacy local key file (removed)>`) kept only for back-compat — see
+  `docs/SETUP-AI.md`. Nothing in this project *requires* any of them to exist — but if one
+  **does** resolve, `python -m careroute demo` silently uses DeepSeek (online) for extraction rather
   than the regex engine (see *Online vs offline* under Quickstart for how to force the offline
-  path). The screenshots/numbers above were captured with the key path deliberately pointed at a
+  path). The screenshots/numbers above were captured with every override deliberately pointed at a
   nonexistent file to force the offline, deterministic path and avoid any live API billing.
 - With all 40 notes' constraints confirmed, the AI-ON plan drops 4 of 40 visits (see the numbers
   above) — genuine resource contention among this seed's four two-person visits, its skill-restricted

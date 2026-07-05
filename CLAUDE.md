@@ -25,9 +25,9 @@ changes):
 | `notes.py` | Synthetic care-note corpus | `corpus(scenario, seed=42) -> list[{'patient_id','text','truth'}]` |
 | `ai/llm.py` | DeepSeek JSON-mode + regex fallback | internal to `ai/extract.py` |
 | `ai/extract.py` | Note → constraints | `constraints(note_text, patient_id, roster) -> list[{'kind','params','confidence','quote','source'}]` |
-| `solver.py` | OR-Tools VRPTW | `solve(scenario, constraints, time_limit_s=15, locked=None) -> Plan` |
+| `solver.py` | OR-Tools VRPTW | `solve(scenario, constraints, time_limit_s=15, locked=None, on_stage=None) -> Plan` |
 | `baseline.py` | Greedy dispatcher benchmark | `solve(scenario, constraints) -> Plan` (same shape as `solver.solve`) |
-| `replan.py` | Disruption re-solve | `apply(scenario, plan, event) -> (new_plan, diff: list[str])` |
+| `replan.py` | Disruption re-solve | `apply(scenario, plan, event, on_stage=None) -> (new_plan, diff: list[str])` |
 | `kpi.py` | Cross-plan metrics | `compare(plans: dict[name->Plan], scenario) -> dict[name -> {'drive_min','window_violations','continuity','overtime_min','unserved'}]` |
 
 **Plan shape** (returned by both `solver.solve` and `baseline.solve`, and the
@@ -42,18 +42,89 @@ first element of `replan.apply`'s return tuple):
 }
 ```
 
+**`on_stage`** (optional, both `solver.solve` and `replan.apply`): a
+`Callable[[str], None]` invoked at real milestones inside the solve
+("Building routing model...", then "Searching routes (up to Ns)...").
+Purely additive — `None` (the default) is a no-op, so this is
+backward-compatible with every existing caller/test. It exists so
+`app.py`'s async job runner (see below) can show genuine progress on a
+loading screen instead of a guessed timer; nothing about it is
+network/Flask-specific, so it's safe to call from a plain background
+thread.
+
 ## This agent's files (the Flask UI)
 
 ```
 src/careroute/
   app.py           # Flask routes + in-memory demo state (STATE dict)
+  jobs.py          # tiny in-process async job runner backing the loading-screen pattern
   __main__.py      # `python -m careroute demo|reset`
   svgmap.py        # inline SVG: city map + per-nurse Gantt timeline
-  templates/       # Jinja2: base, not_ready, plan, patients, disruptions, compare, _macros
-  static/style.css # hand-CSS, accent #2f6db4, prefers-color-scheme dark mode
+  templates/       # Jinja2: base, not_ready, plan, patients, disruptions, compare, job_loading, _macros
+  static/style.css # hand-CSS; light/dark/high-contrast themes (see below)
 scripts/demo_reset.py   # standalone: regenerate data/scenario.json
 tests/test_app_smoke.py + tests/conftest.py   # UI tests against stub contract modules
+tests/test_jobs.py      # careroute.jobs mechanics + the /jobs/<id> and /jobs/<id>/status endpoints
+tests/test_ai_llm.py    # ai/llm.py's key lookup order (env var -> app file -> legacy file)
 ```
+
+### Async jobs + loading screens
+
+Every slow, blocking action (a re-solve, a replan, extracting constraints
+for every patient, first-run setup) follows the same pattern instead of
+blocking the request thread for up to 15s+:
+
+1. The route handler does any `request.form`/`url_for()` reads it needs
+   (these require a request/app context, so they **must** happen before
+   spawning a background thread — see `jobs.py`'s docstring), then defines
+   a small `work(set_stage)` closure that does the actual heavy lifting,
+   calling `set_stage("...")` at real milestones.
+2. `app.py`'s `_run_job(work, redirect_to, ...)` helper either:
+   * runs `work` synchronously via `jobs.run_sync()` and redirects
+     straight to the result — this is the path taken whenever
+     `app.config["TESTING"]` is set, which is exactly what
+     `tests/conftest.py`'s fixtures do, so the existing
+     request/response-shaped smoke-test suite needed **no** rewrites; or
+   * spawns `work` on a daemon thread via `jobs.start_job()` and redirects
+     to `GET /jobs/<id>` (`templates/job_loading.html`) — a spinner + a
+     live elapsed timer + the current stage text, polling
+     `GET /jobs/<id>/status` every ~700ms, auto-redirecting to
+     `redirect_to` on `"done"`, or showing a friendly message (+ the real
+     error in a `<details>` block, never a raw traceback) on `"error"`.
+3. Flask runs with `threaded=True` (see `__main__.py`'s `cmd_demo`) so
+   polling stays responsive while a solve is in flight on another thread.
+
+Routes wired this way: `POST /patients/<id>/extract`,
+`POST /patients/extract-all`, `POST /patients/<id>/confirm`,
+`POST /disruptions/apply`, `POST /setup`, `POST /reset`. `POST /toggle-ai`
+deliberately stays synchronous — both plan variants are already cached
+(see `STATE['plans']` below), so there's no solve to wait on.
+
+### Themes: light / dark / high-contrast
+
+All colors are CSS custom properties on `:root`, with three explicit
+overrides — `:root[data-theme="light"]`, `="dark"`, `="hc"` — that win
+over the plain `:root`/`@media (prefers-color-scheme: dark)` defaults
+regardless of the OS setting. `base.html`'s `<head>` stamps `data-theme`
+via an inline script *before* `style.css` loads (saved `localStorage`
+preference, else OS `prefers-color-scheme`, else light) so there's no
+flash of the wrong theme; the header's three-way switcher writes the
+saved preference from then on. `hc` is near-black/near-white with a single
+vivid accent (`#ffd60a`), 2px borders (`--border-width`), and a wider
+focus ring (`--focus-width`) — see `static/style.css`'s header comment for
+the full cascade order and the WCAG contrast math behind every `hc` value.
+
+The nurse route palette (`--nurse-0..7`, one set per theme) lives
+**only** in `static/style.css`'s `:root` now — `svgmap.py` reads the same
+global custom properties instead of re-declaring its own copy scoped to
+`.cr-viz`. That used to be both a duplication risk and an actual bug:
+`legend_html()`'s `<ul class="map-legend">` sits as a *sibling* of the
+`<svg class="cr-viz">` in every template, never a descendant of it, so it
+never inherited the old scoped `--nurse-*` values and its swatches
+rendered colorless. `svgmap.py`'s `nurse_color()` helper keeps its own
+`_NURSE_COLORS_*` python lists (for non-CSS callers) — keep those equal to
+`style.css`'s per-theme `--nurse-0..7` by hand; see the comments in both
+files.
 
 ### Why every contract-module import is lazy
 

@@ -77,13 +77,23 @@ def _build_tasks(scenario: dict, norm: kpi.Norm):
 
 
 def solve(scenario: dict, constraints: Optional[List[dict]] = None,
-          time_limit_s: float = 15, locked: Optional[dict] = None) -> dict:
+          time_limit_s: float = 15, locked: Optional[dict] = None,
+          on_stage: Optional[callable] = None) -> dict:
     """Solve the day and return a Plan (never raises on infeasibility).
 
     ``locked`` (used by replan) maps ``nurse_id -> [entry, ...]`` where each
     entry is ``{'patient_id', 'start_min', 'end_min', 'fix_time'}``; a simple
     list of patient ids per nurse is also accepted.  Locked visits are pinned to
     that nurse (and, when ``fix_time``, to their original start time).
+
+    ``on_stage`` (optional) is called with a short human-readable string at
+    the two real milestones inside a solve attempt -- model construction
+    done ("Building routing model...") and the OR-Tools search starting
+    ("Searching routes (up to Ns)..."). It exists so a caller running this
+    on a background thread (see ``app.py``'s async job runner) can surface
+    genuine progress on a loading screen instead of a guessed/fake timer.
+    Purely additive: ``None`` (the default) skips all of it, so every
+    existing caller/signature is unaffected.
 
     Primary search: PATH_CHEAPEST_ARC + GUIDED_LOCAL_SEARCH (see module
     docstring). PATH_CHEAPEST_ARC's construction heuristic doesn't reason
@@ -102,11 +112,13 @@ def solve(scenario: dict, constraints: Optional[List[dict]] = None,
     plan = _solve_once(
         scenario, constraints, time_limit_s, locked,
         routing_enums_pb2.FirstSolutionStrategy.PATH_CHEAPEST_ARC,
+        on_stage,
     )
     if patients and len(plan.get("dropped") or []) == len(patients):
         fallback = _solve_once(
             scenario, constraints, time_limit_s, locked,
             routing_enums_pb2.FirstSolutionStrategy.PARALLEL_CHEAPEST_INSERTION,
+            on_stage,
         )
         if len(fallback.get("dropped") or []) < len(plan.get("dropped") or []):
             plan = fallback
@@ -114,7 +126,8 @@ def solve(scenario: dict, constraints: Optional[List[dict]] = None,
 
 
 def _solve_once(scenario: dict, constraints: Optional[List[dict]], time_limit_s: float,
-                 locked: Optional[dict], first_solution_strategy) -> dict:
+                 locked: Optional[dict], first_solution_strategy,
+                 on_stage: Optional[callable] = None) -> dict:
     """One solve attempt with a given first-solution strategy. See ``solve()``."""
     start_wall = time.time()
     patients = scenario["patients"]
@@ -163,6 +176,9 @@ def _solve_once(scenario: dict, constraints: Optional[List[dict]], time_limit_s:
 
     if n_nodes == 1:  # no patients
         return _empty_plan(scenario, constraints, nurse_ids, start_wall)
+
+    if on_stage:
+        on_stage("Building routing model...")
 
     manager = pywrapcp.RoutingIndexManager(n_nodes, V, 0)
     routing = pywrapcp.RoutingModel(manager)
@@ -306,6 +322,9 @@ def _solve_once(scenario: dict, constraints: Optional[List[dict]], time_limit_s:
     secs = max(1, int(round(time_limit_s)))
     params.time_limit.FromSeconds(secs)
     params.log_search = False
+
+    if on_stage:
+        on_stage(f"Searching routes (up to {secs}s)...")
 
     solution = routing.SolveWithParameters(params)
 

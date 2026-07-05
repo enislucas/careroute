@@ -77,7 +77,10 @@ def _assignment(plan: dict) -> dict:
     return out
 
 
-def apply(scenario: dict, plan: dict, event: dict) -> Tuple[dict, List[str]]:
+def apply(scenario: dict, plan: dict, event: dict, on_stage=None) -> Tuple[dict, List[str]]:
+    """``on_stage`` (optional) is forwarded to ``solver.solve()`` -- see its
+    docstring. Purely additive: existing callers that don't pass it are
+    unaffected."""
     at_min = int(event.get("at_min", 0))
     etype = event.get("type")
     params = event.get("params", {}) or {}
@@ -158,7 +161,7 @@ def apply(scenario: dict, plan: dict, event: dict) -> Tuple[dict, List[str]]:
         diff.append(f"Unknown event '{etype}'; re-solving unchanged.")
 
     time_limit = int(event.get("time_limit_s", 12))
-    new_plan = solver.solve(new_scen, constraints, time_limit_s=time_limit, locked=locked)
+    new_plan = solver.solve(new_scen, constraints, time_limit_s=time_limit, locked=locked, on_stage=on_stage)
 
     # Work already performed before the disruption is ground truth, not a solver
     # decision: guarantee every completed visit stays served under the same

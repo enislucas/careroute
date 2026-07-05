@@ -3,6 +3,27 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <script>
+    // Same anti-flash theme resolution as base.html's <head> -- this page
+    // renders standalone (it must work even before contract modules like
+    // careroute.kpi exist), so it can't extend base.html, but it should
+    // still honor a saved theme preference instead of flashing light/OS
+    // default for a moment.
+    (function () {
+      var theme = "light";
+      try {
+        var saved = localStorage.getItem("careroute-theme");
+        if (saved === "light" || saved === "dark" || saved === "hc") {
+          theme = saved;
+        } else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) {
+          theme = "dark";
+        }
+      } catch (e) {
+        theme = "light";
+      }
+      document.documentElement.setAttribute("data-theme", theme);
+    })();
+  </script>
   <title>CareRoute — assembling</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>

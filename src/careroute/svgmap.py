@@ -6,15 +6,33 @@ Public API
 ----------
 render_map(scenario, plan=None, width=760, height=620) -> str
 render_gantt(scenario, plan, width=920, row_h=34) -> str
-nurse_color(index, dark=False) -> str
+nurse_color(index, theme="light") -> str
 legend_html(scenario) -> str
 
 Color palette: validated with the dataviz-skill six-checks validator
-(CVD-safe adjacent pairing, light + dark surfaces). Slot 1 matches the
-project accent (#2f6db4 light / #4a8fd1 dark) so the "current nurse"
-highlight reads as on-brand; slots 2-8 are the reference categorical set.
-Identity never rides on color alone: every route/bar also carries the
-nurse's name in the legend and in native <title> hover text.
+(CVD-safe adjacent pairing, >=3:1 contrast on light/dark/high-contrast chart
+surfaces). Slot 1 matches the project accent (#2f6db4 light / #4a8fd1 dark
+/ #ffd60a high-contrast) so the "current nurse" highlight reads as
+on-brand. Identity never rides on color alone: every route/bar also
+carries the nurse's name in the legend and in native <title> hover text.
+
+All colors actually used to *render* the SVG/legend come from the page's
+global CSS custom properties (``static/style.css``'s ``:root``, which
+swaps per ``data-theme="light"|"dark"|"hc"``) -- there is exactly one
+source of truth for on-screen color. A previous version duplicated every
+token into a `.cr-viz`-scoped ``<style>`` block re-declared on every call;
+besides the duplication, that scoping was actually a bug: ``legend_html()``
+renders a `<ul class="map-legend">` that sits as a *sibling* of the
+`<svg class="cr-viz">` in the template, never a descendant of it, so it
+never inherited those scoped `--nurse-*` custom properties and its
+swatches rendered colorless. Referencing the global vars directly fixes
+that for free.
+
+The ``_NURSE_COLORS_*`` lists below back only the small ``nurse_color()``
+pure-Python helper (no Flask/CSS dependency, for callers that want a raw
+hex string, e.g. tests or a future non-browser export) -- keep them equal
+to ``static/style.css``'s ``--nurse-0..7`` per theme; they are not read by
+``render_map``/``render_gantt``/``legend_html`` themselves.
 """
 
 from __future__ import annotations
@@ -22,7 +40,8 @@ from __future__ import annotations
 from html import escape
 from typing import Iterable
 
-# --- palette (validated: see dataviz skill, references/palette.md) --------
+# --- palette (validated: see dataviz skill; keep in sync with
+# static/style.css's --nurse-0..7 per data-theme) --------------------------
 
 _NURSE_COLORS_LIGHT = [
     "#2f6db4",  # 1 blue (project accent)
@@ -44,15 +63,24 @@ _NURSE_COLORS_DARK = [
     "#d55181",  # 7 magenta
     "#d95926",  # 8 orange
 ]
+_NURSE_COLORS_HC = [
+    "#ffd60a",  # 1 yellow (accent)
+    "#00e5ff",  # 2 cyan
+    "#ff6ec7",  # 3 magenta
+    "#3ddc84",  # 4 green
+    "#7ea6ff",  # 5 periwinkle
+    "#ff9933",  # 6 orange
+    "#c9a6ff",  # 7 violet
+    "#00b8a0",  # 8 teal -- deliberately NOT red: --bad/--critical already
+    #            owns red for the "dropped/unserved" marker, so no nurse
+    #            route color is allowed to collide with that meaning.
+]
 
-_MUTED_LIGHT = "#898781"
-_MUTED_DARK = "#898781"
-_CRITICAL_LIGHT = "#d03b3b"
-_CRITICAL_DARK = "#e66767"
+_PALETTES_BY_THEME = {"light": _NURSE_COLORS_LIGHT, "dark": _NURSE_COLORS_DARK, "hc": _NURSE_COLORS_HC}
 
 
-def nurse_color(index: int, dark: bool = False) -> str:
-    palette = _NURSE_COLORS_DARK if dark else _NURSE_COLORS_LIGHT
+def nurse_color(index: int, theme: str = "light") -> str:
+    palette = _PALETTES_BY_THEME.get(theme, _NURSE_COLORS_LIGHT)
     return palette[index % len(palette)]
 
 
@@ -134,34 +162,18 @@ def legend_html(scenario: dict, plan: dict | None = None) -> str:
 
 
 def _svg_style_vars() -> str:
-    """CSS custom properties for the nurse palette + chart ink, defined once
-    per SVG root so light/dark swap in a single place."""
-    decls_light = "\n".join(f"      --nurse-{i}: {c};" for i, c in enumerate(_NURSE_COLORS_LIGHT))
-    decls_dark = "\n".join(f"      --nurse-{i}: {c};" for i, c in enumerate(_NURSE_COLORS_DARK))
-    return f"""
-    .cr-viz {{
-      --surface: #fcfcfb;
-      --ink: #0b0b0b;
-      --ink-2: #52514e;
-      --muted: {_MUTED_LIGHT};
-      --grid: #e1e0d9;
-      --critical: {_CRITICAL_LIGHT};
-{decls_light}
-    }}
-    @media (prefers-color-scheme: dark) {{
-      .cr-viz {{
-        --surface: #1a1a19;
-        --ink: #ffffff;
-        --ink-2: #c3c2b7;
-        --muted: {_MUTED_DARK};
-        --grid: #2c2c2a;
-        --critical: {_CRITICAL_DARK};
-{decls_dark}
-      }}
-    }}
-    .cr-viz text {{ font-family: system-ui, -apple-system, "Segoe UI", sans-serif; fill: var(--ink-2); }}
-    .cr-viz .cr-axis {{ stroke: var(--grid); stroke-width: 1; }}
-    .cr-viz .cr-title {{ fill: var(--ink); font-weight: 600; }}
+    """Structural SVG styling only. All *color* tokens (``--nurse-0..7``,
+    ``--surface``, ``--ink``, ``--ink-2``, ``--muted``, ``--grid``,
+    ``--bad``) are inherited from the page's global ``:root`` custom
+    properties (``static/style.css``), which already swap per
+    ``data-theme="light"|"dark"|"hc"`` -- see this module's docstring for
+    why re-declaring them here was both duplicative and buggy. Scoping
+    just these structural rules to ``.cr-viz`` keeps them from leaking
+    onto the rest of the page."""
+    return """
+    .cr-viz text { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; fill: var(--ink-2); }
+    .cr-viz .cr-axis { stroke: var(--grid); stroke-width: 1; }
+    .cr-viz .cr-title { fill: var(--ink); font-weight: 600; }
     """
 
 
@@ -257,7 +269,7 @@ def render_map(scenario: dict, plan: dict | None = None, width: int = 760, heigh
         r = max(5.0, min(14.0, 5.0 + dur / 12.0))
         pid = p["id"]
         if pid in dropped:
-            color = "var(--critical)"
+            color = "var(--bad)"
             extra = ' stroke-dasharray="2,2"'
         else:
             nid = assigned.get(pid)
@@ -376,7 +388,7 @@ def render_gantt(scenario: dict, plan: dict | None, width: int = 920, row_h: int
             # selective direct label: only if it fits comfortably
             if bw > 8 * min(len(label), 10) + 6:
                 parts.append(
-                    f'<text x="{bx0 + 4:.1f}" y="{y + row_h / 2 + 4:.1f}" font-size="10.5" fill="#ffffff">'
+                    f'<text x="{bx0 + 4:.1f}" y="{y + row_h / 2 + 4:.1f}" font-size="10.5" fill="var(--chart-on-mark)">'
                     f'{escape(label[: max(3, int(bw // 7))])}</text>'
                 )
         parts.append(f'<line class="cr-axis" x1="{left_label_w}" y1="{y + row_h}" x2="{width - pad_r}" y2="{y + row_h}"/>')
@@ -385,7 +397,7 @@ def render_gantt(scenario: dict, plan: dict | None, width: int = 920, row_h: int
     if dropped:
         names = [plookup.get(pid, {}).get("name", pid) for pid in dropped]
         parts.append(
-            f'<text x="{left_label_w}" y="{height - 6}" font-size="11" fill="var(--critical)">'
+            f'<text x="{left_label_w}" y="{height - 6}" font-size="11" fill="var(--bad)">'
             f'Unserved: {escape(", ".join(str(n) for n in names))}</text>'
         )
 

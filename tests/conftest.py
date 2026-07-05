@@ -146,7 +146,10 @@ def build_stub_modules() -> dict:
 
     solver_mod = types.ModuleType("careroute.solver")
 
-    def solver_solve(scenario, constraints, time_limit_s=15, locked=None):
+    def solver_solve(scenario, constraints, time_limit_s=15, locked=None, on_stage=None):
+        if on_stage:
+            on_stage("Building routing model...")
+            on_stage(f"Searching routes (up to {int(time_limit_s)}s)...")
         patients = scenario["patients"]
         nurses = scenario["nurses"]
         routes = {n["id"]: [] for n in nurses}
@@ -192,7 +195,9 @@ def build_stub_modules() -> dict:
 
     replan_mod = types.ModuleType("careroute.replan")
 
-    def replan_apply(scenario, plan, event):
+    def replan_apply(scenario, plan, event, on_stage=None):
+        if on_stage:
+            on_stage("Re-solving the rest of the day...")
         new_plan = copy.deepcopy(plan)
         diff = [f"Applied {event['type']} at minute {event['at_min']} (stub replan)."]
         if event["type"] == "nurse_sick":

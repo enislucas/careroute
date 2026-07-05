@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% block title %}Working…{% endblock %}
+{% block content %}
+  <div class="page-head">
+    <h1>Working on it&hellip;</h1>
+    <p class="page-head__sub">{{ job.reassurance }}</p>
+  </div>
+
+  <section class="card job-loading" data-job-id="{{ job.id }}" data-redirect-to="{{ job.redirect_to }}">
+    <div class="job-loading__row" id="job-working-row">
+      <span class="job-spinner" aria-hidden="true"></span>
+      <div>
+        <p class="job-loading__stage" id="job-stage" aria-live="polite">{{ job.stage }}</p>
+        <p class="hint">Elapsed: <span id="job-elapsed">0s</span></p>
+      </div>
+    </div>
+
+    <div class="alert" id="job-error" hidden>
+      <p><strong>Something went wrong.</strong> Nothing you entered was wrong -- try again, or head
+      back and pick up from there.</p>
+      <details>
+        <summary>Technical detail</summary>
+        <pre id="job-error-detail"></pre>
+      </details>
+      <p><a class="btn" href="{{ job.redirect_to }}">Back</a></p>
+    </div>
+  </section>
+
+  <script>
+    (function () {
+      var jobId = {{ job.id | tojson }};
+      var startedTs = {{ job.started_ts | tojson }};
+      var redirectTo = {{ job.redirect_to | tojson }};
+      var stageEl = document.getElementById("job-stage");
+      var elapsedEl = document.getElementById("job-elapsed");
+      var workingRow = document.getElementById("job-working-row");
+      var errorBox = document.getElementById("job-error");
+      var errorDetail = document.getElementById("job-error-detail");
+
+      function tick() {
+        var s = Math.max(0, Math.round(Date.now() / 1000 - startedTs));
+        elapsedEl.textContent = s + "s";
+      }
+      var timer = setInterval(tick, 250);
+      tick();
+
+      function showError(message) {
+        clearInterval(timer);
+        workingRow.hidden = true;
+        errorBox.hidden = false;
+        errorDetail.textContent = message || "Unknown error.";
+      }
+
+      function poll() {
+        fetch("/jobs/" + jobId + "/status", { cache: "no-store" })
+          .then(function (r) { return r.json(); })
+          .then(function (data) {
+            if (data.state === "running") {
+              if (data.stage) stageEl.textContent = data.stage;
+              setTimeout(poll, 700);
+            } else if (data.state === "done") {
+              clearInterval(timer);
+              window.location.href = data.redirect_to || redirectTo;
+            } else {
+              showError(data.error);
+            }
+          })
+          .catch(function () {
+            // A transient fetch hiccup shouldn't strand the user on a dead
+            // page -- keep trying rather than giving up after one miss.
+            setTimeout(poll, 1200);
+          });
+      }
+      poll();
+    })();
+  </script>
+{% endblock %}

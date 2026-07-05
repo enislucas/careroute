@@ -204,7 +204,13 @@ def cmd_demo(args: argparse.Namespace) -> None:
     app = create_app()
     print(f"Starting CareRoute on {args.host}:{port} ...")
     open_browser_when_healthy(port, no_browser=no_browser, host=args.host)
-    app.run(host=args.host, port=port, debug=args.debug, use_reloader=False)
+    # threaded=True: async jobs (see careroute.jobs / app.py's _run_job) run
+    # the actual slow work (solve/replan/extract) on their own background
+    # thread regardless, but the loading page's ~700ms polling loop still
+    # needs the dev server itself able to accept a new request while an
+    # earlier one (or the job's own thread) is in flight -- verified with a
+    # real solve while polling, not just a stub.
+    app.run(host=args.host, port=port, debug=args.debug, use_reloader=False, threaded=True)
 
 
 def cmd_reset(args: argparse.Namespace) -> None:
