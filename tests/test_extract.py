@@ -176,6 +176,36 @@ def test_same_nurse_spec_example_dog_aggressive():
     assert "Maria" in matches[0]["quote"]
 
 
+def test_same_nurse_sentence_initial_only_audit_example():
+    # Audit MINOR: a sentence-initial, capitalised "Only <Name> handles..."
+    # used to be missed because the rule literal was lower-case "only".
+    text = "Only Maria handles this house."
+    result = extract.constraints(text, "p0", NURSE_NAMES, use_llm=False)
+    matches = [c for c in result if c["kind"] == "same_nurse"]
+    assert len(matches) == 1, f"{text!r} -> {result}"
+    assert matches[0]["params"]["nurse_name"] == "Maria Alvarez"
+    assert matches[0]["quote"].startswith("Only")
+
+
+@pytest.mark.parametrize("full_name", NURSE_NAMES)
+def test_same_nurse_sentence_initial_only_every_roster_name(full_name):
+    first = full_name.split()[0]
+    # capitalised, at the very start of the note, and after a preceding sentence
+    for text in (f"Only {first} handles this house.",
+                 f"Front door sticks. Only {first} handles the dog."):
+        result = extract.constraints(text, "p0", NURSE_NAMES, use_llm=False)
+        matches = [c for c in result if c["kind"] == "same_nurse"]
+        assert len(matches) == 1, f"{text!r} -> {result}"
+        assert matches[0]["params"]["nurse_name"] == full_name
+
+
+def test_same_nurse_only_non_name_is_not_a_false_bind():
+    # "Only" followed by a common lower-case word must NOT bind a nurse.
+    text = "Only visiting nurses are allowed inside the gate."
+    result = extract.constraints(text, "p0", NURSE_NAMES, use_llm=False)
+    assert [c for c in result if c["kind"] == "same_nurse"] == []
+
+
 @pytest.mark.parametrize("template,quote_template", notes.SAME_NURSE_TEMPLATES)
 def test_same_nurse_all_templates_resolve_every_roster_name(template, quote_template):
     for full_name in NURSE_NAMES:

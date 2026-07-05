@@ -78,8 +78,12 @@ _TW_BEFORE = re.compile(r"\bbefore\s+" + _CLOCK, re.I)
 # ---------------------------------------------------------------------------
 # Same-nurse (hard, name mentioned with "only")
 # ---------------------------------------------------------------------------
+# NB: the leading "only" keyword is matched case-insensitively ([Oo]) so a
+# sentence-initial "Only <Name> handles..." is caught, but the captured name
+# group stays capital-anchored ([A-Z][a-zA-Z]+) so it only ever binds a proper
+# name, never a following lower-case word.
 _SAME_NURSE_PATTERNS = [
-    re.compile(r"\bonly\s+([A-Z][a-zA-Z]+)\b"),
+    re.compile(r"\b[Oo]nly\s+([A-Z][a-zA-Z]+)\b"),
     re.compile(r"\b([A-Z][a-zA-Z]+)\s+only\b"),
     re.compile(r"\bmust be seen by\s+([A-Z][a-zA-Z]+)\b", re.I),
 ]
