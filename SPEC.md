@@ -11,8 +11,8 @@ Signature move (portfolio-consistent): natural language → constraints → opti
 Python 3.12, venv in project root. Flask UI (English, hand-CSS, no CDN — the map is a local SVG
 renderer, not Leaflet; optional real-map mode may be stubbed with a note). OR-Tools RoutingModel.
 DeepSeek key resolved by `ai/llm.py` in order: `DEEPSEEK_API_KEY` env var -> `data/deepseek_key.txt`
-next to the app root -> legacy `<legacy local key file (removed)>` (back-compat
-fallback only) -- see `docs/SETUP-AI.md`. Deterministic regex fallback if no key resolves anywhere;
+next to the app root -> optional `DEEPSEEK_KEY_FILE` path (read only if set and the file exists;
+unset by default) -- see `docs/SETUP-AI.md`. Deterministic regex fallback if no key resolves anywhere;
 app fully functional offline. Seeded randomness. Local git repo prepared; NEVER push without approval.
 
 ## Layout
@@ -47,7 +47,7 @@ CareRoute/
    windows" (real numbers from kpi.py on the seeded scenario).
 3. Click "Nurse Elena calls in sick 07:30" → replan → diff view: which patients moved, what it cost.
 4. Toggle OFF the AI constraints → re-solve → watch violations appear (insulin visit lands 10:40).
-   This toggle is the interview moment: it quantifies the value of the AI layer in KPI deltas.
+   This toggle is the headline demo: it quantifies the value of the AI layer in KPI deltas.
 
 ## Definition of done
 pytest green (solver respects each constraint kind on micro-scenarios; two-person sync verified;

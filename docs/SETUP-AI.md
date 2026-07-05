@@ -49,7 +49,7 @@ DeepSeek's model and pay per use. No prior API experience needed.
 | Thing | Place |
 |---|---|
 | Your key | `DEEPSEEK_API_KEY` env var, or `data\deepseek_key.txt` (create it; never commit or share it) |
-| Key lookup order (code) | `src/careroute/ai/llm.py`'s `_read_key()`: env var -> `data/deepseek_key.txt` -> legacy shared secrets file (back-compat only, not something you need to set up) |
+| Key lookup order (code) | `src/careroute/ai/llm.py`'s `_read_key()`: `DEEPSEEK_API_KEY` env var -> `data/deepseek_key.txt` -> optional `DEEPSEEK_KEY_FILE` path (read only if that env var is set and the file exists; unset by default) |
 | Model / endpoint | `src/careroute/ai/llm.py` (`deepseek-chat` via `https://api.deepseek.com`) |
 | Source badges | Patient constraint cards: **AI** vs **rules** |
 | The value proof | Patients page → "AI constraints ON/OFF" toggle → KPI delta |

@@ -28,7 +28,11 @@ from pathlib import Path
 
 import pytest
 
-os.environ.setdefault("CARE_ROUTE_DEEPSEEK_KEY_PATH", r"C:\careroute_audit_no_such_key.txt")
+# Force the audit fully offline regardless of what key this machine has: point
+# the app key-file override (ai/llm.py tier 2) at a nonexistent path. Tiers 1
+# (DEEPSEEK_API_KEY) and 3 (optional DEEPSEEK_KEY_FILE) are unset by default,
+# so this alone makes the `not llm.is_available()` invariant below hermetic.
+os.environ.setdefault("CARE_ROUTE_APP_KEY_PATH", r"C:\careroute_audit_no_such_key.txt")
 _SRC = Path(__file__).resolve().parents[1] / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))

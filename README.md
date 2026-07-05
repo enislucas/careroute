@@ -9,8 +9,8 @@ nobody expects: it reads the free-text care notes and turns them into routing co
 automatically, with a human confirming each one before it ever reaches the solver.
 
 > **Status:** working portfolio build. Every screenshot below is a real capture of
-> `python -m careroute demo` (seed 42, extraction forced through the offline regex engine via
-> `CARE_ROUTE_DEEPSEEK_KEY_PATH` — see the *Online vs offline* note under Quickstart), and every
+> `python -m careroute demo` (seed 42, extraction forced through the offline regex engine with no
+> DeepSeek key configured — see the *Online vs offline* note under Quickstart), and every
 > number in this README comes from `kpi.py` on that same 8-second solve — nothing here is hand-typed
 > or aspirational.
 
@@ -26,13 +26,13 @@ automatically, with a human confirming each one before it ever reaches the solve
    it cost.
 4. Toggle **AI constraints OFF** on the Patients page → re-solve → the plan gets *faster* to drive
    but stops respecting the constraints that were actually in the notes (two-person transfers,
-   "only Elena", required skills). This toggle is the interview moment: it makes the trade-off the
+   "only Elena", required skills). This toggle is the headline demo: it makes the trade-off the
    AI layer is protecting against visible in the KPI deltas, not just asserted in prose.
 
 ## Screenshots
 
 Captured from a real, unmodified run of `python -m careroute demo --reset` (seed 42, 5 nurses, 40
-patients), with `CARE_ROUTE_DEEPSEEK_KEY_PATH` pointed at a nonexistent path so extraction goes
+patients), with `CARE_ROUTE_APP_KEY_PATH` pointed at a nonexistent path so extraction goes
 through the offline regex engine — the same fallback path the app uses whenever no DeepSeek key is
 configured.
 
@@ -122,8 +122,8 @@ in this order (first one found wins) — see `docs/SETUP-AI.md` for the user-fac
 1. the `DEEPSEEK_API_KEY` environment variable,
 2. `data\deepseek_key.txt` next to the app root (create it; never commit it — overridable for
    tests/tooling via `CARE_ROUTE_APP_KEY_PATH`), then
-3. a legacy single-line file at `<legacy local key file (removed)>`
-   (back-compat only, overridable via `CARE_ROUTE_DEEPSEEK_KEY_PATH`).
+3. an optional key file whose path is given by the `DEEPSEEK_KEY_FILE` environment variable
+   (read only if that variable is set and the file exists; unset by default).
 
 **If any of these resolves to a key, `python -m careroute demo` automatically uses DeepSeek** —
 extraction becomes a live API call (it sends each care note to DeepSeek) and its results are no
@@ -138,7 +138,7 @@ somewhere that does not exist:
 ```powershell
 $env:DEEPSEEK_API_KEY = ''
 $env:CARE_ROUTE_APP_KEY_PATH = 'C:\no-such-deepseek-key.txt'
-$env:CARE_ROUTE_DEEPSEEK_KEY_PATH = 'C:\no-such-deepseek-key.txt'
+$env:DEEPSEEK_KEY_FILE = ''
 .\.venv\Scripts\python.exe -m careroute demo
 ```
 
@@ -256,8 +256,8 @@ data, real agency, or real dataset is used anywhere in this repository.
   confirm step exists precisely so a missed or over-eager extraction doesn't reach the solver
   unreviewed.
 - `ai/llm.py` resolves a DeepSeek key in order: the `DEEPSEEK_API_KEY` env var, then
-  `data/deepseek_key.txt` next to the app root, then a legacy fixed path outside this repo
-  (`<legacy local key file (removed)>`) kept only for back-compat — see
+  `data/deepseek_key.txt` next to the app root, then an optional key file whose path is given by
+  the `DEEPSEEK_KEY_FILE` env var (read only if it's set and the file exists; unset by default) — see
   `docs/SETUP-AI.md`. Nothing in this project *requires* any of them to exist — but if one
   **does** resolve, `python -m careroute demo` silently uses DeepSeek (online) for extraction rather
   than the regex engine (see *Online vs offline* under Quickstart for how to force the offline

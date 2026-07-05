@@ -26,10 +26,11 @@ from typing import Any, Optional
 
 _ENV_VAR = "DEEPSEEK_API_KEY"
 _APP_KEY_FILENAME = "deepseek_key.txt"
-# Legacy shared-secrets location predating each local app getting its own
-# data/deepseek_key.txt -- kept as the last-resort fallback so a machine
-# that already had this file configured for another tool keeps working.
-_LEGACY_SECRETS_PATH = r"<legacy local key file (removed)>"
+# Optional last-resort override: if DEEPSEEK_KEY_FILE is set to the path of a
+# key file that exists, the key is read from there. Replaces the old hardcoded
+# shared-secrets path -- nothing is read unless a user explicitly opts in by
+# pointing this variable at a file. Unset by default.
+_KEY_FILE_ENV_VAR = "DEEPSEEK_KEY_FILE"
 _BASE_URL = "https://api.deepseek.com"
 _MODEL = "deepseek-chat"
 _DEFAULT_TIMEOUT_S = 12.0
@@ -50,9 +51,14 @@ def _app_key_path() -> Path:
     return _PROJECT_ROOT / "data" / _APP_KEY_FILENAME
 
 
-def _legacy_secrets_path() -> str:
-    # Overridable for tests/tooling without touching the real secrets file.
-    return os.environ.get("CARE_ROUTE_DEEPSEEK_KEY_PATH", _LEGACY_SECRETS_PATH)
+def _key_file_env_path() -> Optional[str]:
+    # Tier 3: the path in the optional DEEPSEEK_KEY_FILE env var, or None when
+    # it's unset/blank. The file it names may or may not exist -- reading is
+    # failure-safe either way.
+    configured = os.environ.get(_KEY_FILE_ENV_VAR)
+    if configured and configured.strip():
+        return configured.strip()
+    return None
 
 
 def _clean(raw: str) -> Optional[str]:
@@ -78,7 +84,8 @@ def _read_key() -> Optional[str]:
 
     1. the ``DEEPSEEK_API_KEY`` environment variable
     2. ``data/deepseek_key.txt`` next to the app root (see SETUP-AI.md)
-    3. the legacy shared secrets file (back-compat only)
+    3. an optional key file pointed to by ``DEEPSEEK_KEY_FILE`` (read only if
+       the variable is set and that file exists)
 
     Deliberately never raises and never returns anything that gets logged —
     callers must not print the return value.
@@ -93,7 +100,10 @@ def _read_key() -> Optional[str]:
     if from_app_file:
         return from_app_file
 
-    return _read_key_from_file(_legacy_secrets_path())
+    key_file = _key_file_env_path()
+    if key_file:
+        return _read_key_from_file(key_file)
+    return None
 
 
 def reset_cache() -> None:
