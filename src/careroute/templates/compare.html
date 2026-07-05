@@ -10,6 +10,12 @@
     </p>
   </div>
 
+  <p class="hint compare-caption">
+    <span class="kpi-delta kpi-delta--good">Green</span> numbers beat the dispatcher baseline,
+    <span class="kpi-delta kpi-delta--bad">red</span> numbers are worse — lower is better on every
+    row except continuity, where higher is better.
+  </p>
+
   <div class="table-scroll">
     <table class="compare-table">
       <thead>
@@ -23,7 +29,19 @@
           <tr>
             <th scope="row">{{ label }}{% if unit %} <span class="muted">({{ unit }})</span>{% endif %}</th>
             {% for col in columns %}
-              <td>{{ fmt(kpis.get(col.key, {}).get(key)) }}</td>
+              {% if col.key == "baseline" %}
+                <td>{{ fmt(kpis.get(col.key, {}).get(key)) }}</td>
+              {% else %}
+                {% set drow = delta_rows[col.key][key] %}
+                <td>
+                  {{ drow.main }}
+                  {%- if drow.delta_fmt %}
+                    <span class="kpi-delta {{ 'kpi-delta--good' if drow.good else ('kpi-delta--bad' if drow.good is sameas false else 'kpi-delta--muted') }}">
+                      ({{ drow.delta_fmt }}{{ unit }} vs baseline)
+                    </span>
+                  {% endif %}
+                </td>
+              {% endif %}
             {% endfor %}
           </tr>
         {% endfor %}

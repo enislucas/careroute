@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Something went wrong{% endblock %}
+{% block content %}
+  <div class="page-head">
+    <h1>Something went wrong</h1>
+    <p class="page-head__sub">
+      That action hit an unexpected error on our side — nothing you entered was wrong.
+      Try again, or head back to the plan and pick up from there.
+    </p>
+  </div>
+
+  <section class="card">
+    <a class="btn" href="{{ url_for('plan_page') }}">Back to Plan</a>
+  </section>
+{% endblock %}

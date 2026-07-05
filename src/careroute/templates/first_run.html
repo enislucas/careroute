@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}Welcome{% endblock %}
+{% block content %}
+  <div class="page-head">
+    <h1>Welcome to CareRoute</h1>
+    <p class="page-head__sub">
+      This is a fresh install — there's no demo data yet. Everything CareRoute plans
+      (nurses, patients, care notes, travel times) is synthetic and seeded, so it's
+      safe to regenerate any time; nothing here is a real agency or real patient data.
+    </p>
+  </div>
+
+  <section class="card first-run-card">
+    <h2>Set up the demo</h2>
+    <p class="muted">
+      One click builds a seeded city (5 nurses, 40 patients, synthetic care notes) and
+      solves the first day's routes for it. Takes about 10 seconds.
+    </p>
+    <form method="post" action="{{ url_for('setup_demo') }}">
+      <button type="submit" class="btn" data-loading-text="Setting up demo data — about 10 seconds…">
+        Set up demo data
+      </button>
+    </form>
+  </section>
+{% endblock %}

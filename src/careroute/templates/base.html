@@ -43,5 +43,24 @@
       fully offline-capable.
     </p>
   </footer>
+
+  <script>
+    // Slow actions (extract / solve / re-plan) take real seconds -- any
+    // <button data-loading-text="..."> gets disabled and relabeled the
+    // instant its form submits, so the page reads as "working" rather than
+    // "did my click even register?" while the request is in flight.
+    (function () {
+      document.addEventListener("submit", function (evt) {
+        var form = evt.target;
+        if (!(form instanceof HTMLFormElement) || form.dataset.submitting === "1") return;
+        var submitter = evt.submitter || form.querySelector('button[type="submit"]');
+        if (!submitter || !submitter.hasAttribute("data-loading-text")) return;
+        form.dataset.submitting = "1";
+        submitter.textContent = submitter.getAttribute("data-loading-text");
+        submitter.classList.add("is-loading");
+        form.querySelectorAll("button").forEach(function (b) { b.disabled = true; });
+      }, true);
+    })();
+  </script>
 </body>
 </html>

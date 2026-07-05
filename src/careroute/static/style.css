@@ -252,6 +252,33 @@ a { color: var(--accent); }
 }
 .switch--on { background: color-mix(in srgb, var(--good) 16%, var(--surface)); color: var(--good); border-color: var(--good); }
 .switch--off { background: color-mix(in srgb, var(--bad) 16%, var(--surface)); color: var(--bad); border-color: var(--bad); }
+.switch-hint { margin: 8px 0 0; }
+
+/* ---------- disabled-button + spinner "this takes a while" states ---------- */
+/* Any <button data-loading-text="..."> gets disabled and re-labeled the
+   instant its form submits (see base.html's inline script) -- these rules
+   just style that state so it reads as "working", not "broken/stuck". */
+
+.btn.is-loading, .switch.is-loading {
+  cursor: progress;
+  opacity: 0.85;
+}
+.btn.is-loading::before, .switch.is-loading::before {
+  content: "";
+  display: inline-block;
+  width: 0.8em;
+  height: 0.8em;
+  margin-right: 8px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  vertical-align: -0.15em;
+  animation: btn-spin 0.6s linear infinite;
+}
+@keyframes btn-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .btn.is-loading::before, .switch.is-loading::before { animation: none; }
+}
 
 label { display: inline-flex; flex-direction: column; gap: 3px; font-size: 0.82rem; color: var(--ink-2); }
 input[type="text"], input[type="number"], select {
@@ -363,6 +390,7 @@ input[type="text"], input[type="number"], select {
   flex: 1;
   min-width: 260px;
 }
+.disruption-mini__hint { flex: 1 0 100%; margin: 0 0 2px; }
 .diff-list {
   margin: 8px 0 16px;
   padding-left: 20px;
@@ -393,6 +421,16 @@ input[type="text"], input[type="number"], select {
 }
 .compare-table thead th { color: var(--ink); font-weight: 700; }
 .compare-table tbody tr:hover { background: var(--surface-2); }
+
+.compare-caption { margin: -8px 0 16px; }
+.kpi-delta { font-size: 0.82rem; font-weight: 600; white-space: nowrap; }
+.kpi-delta--good { color: var(--good); }
+.kpi-delta--bad { color: var(--bad); }
+.kpi-delta--muted { color: var(--muted); font-weight: 400; }
+
+/* ---------- first run ---------- */
+
+.first-run-card p { margin-bottom: 14px; }
 
 /* ---------- footer ---------- */
 

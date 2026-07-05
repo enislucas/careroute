@@ -15,7 +15,41 @@ import sys
 def test_healthz(client):
     resp = client.get("/healthz")
     assert resp.status_code == 200
-    assert resp.get_json() == {"status": "ok"}
+    body = resp.get_json()
+    # {"app": "careroute"} is the contract the launcher's port/health probe
+    # depends on to confirm "the thing on this port is really CareRoute"
+    # before it opens a browser -- see careroute.__main__.healthz_app_id().
+    assert body["app"] == "careroute"
+    assert body["status"] == "ok"
+
+
+def test_healthz_works_before_any_demo_data_exists(fresh_client):
+    # /healthz must answer even on a totally fresh install (no
+    # data/scenario.json, STATE never populated) -- the launch contract
+    # polls it immediately after starting the server, before anyone has
+    # clicked "Set up demo data".
+    resp = fresh_client.get("/healthz")
+    assert resp.status_code == 200
+    assert resp.get_json()["app"] == "careroute"
+
+
+def test_first_run_shows_setup_button_instead_of_plan(fresh_client):
+    resp = fresh_client.get("/plan")
+    assert resp.status_code == 200
+    body = resp.data.decode("utf-8")
+    assert "Set up demo data" in body
+    assert "Today's plan" not in body  # the real plan page didn't render
+
+
+def test_setup_demo_data_then_plan_renders(fresh_client):
+    resp = fresh_client.post("/setup", follow_redirects=True)
+    assert resp.status_code == 200
+    body = resp.data.decode("utf-8")
+    assert "Today's plan" in body
+
+    # Once set up, revisiting doesn't show the first-run screen again.
+    resp = fresh_client.get("/patients")
+    assert "Set up demo data" not in resp.data.decode("utf-8")
 
 
 def test_index_redirects_to_plan(client):
@@ -141,7 +175,16 @@ def test_not_ready_page_when_a_contract_module_is_missing(client, monkeypatch):
     (other agents are landing careroute/kpi.py concurrently) — see
     CPython's importlib._bootstrap._find_and_load.
     """
+    from careroute import app as app_module
+
     monkeypatch.setitem(sys.modules, "careroute.kpi", None)
+    # The shared `client` fixture already completed first-run setup (see its
+    # docstring), so ensure_state() would otherwise short-circuit as a no-op
+    # and never touch the now-broken kpi import. Clear the in-memory
+    # scenario (the on-disk data/scenario.json from that setup is left in
+    # place) so guard() redoes the full load -> recompute_plans() path and
+    # actually hits the missing module.
+    app_module.STATE["scenario"] = None
     resp = client.get("/plan")
     assert resp.status_code == 200
     body = resp.data.decode("utf-8")

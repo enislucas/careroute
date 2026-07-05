@@ -24,6 +24,9 @@
         <button type="submit" class="switch {{ 'switch--on' if ai_enabled else 'switch--off' }}">
           AI constraints: {{ 'ON' if ai_enabled else 'OFF' }} — click to turn {{ 'off' if ai_enabled else 'on' }}
         </button>
+        <p class="hint switch-hint">
+          Constraints read automatically from care notes — toggle off to see what they're worth.
+        </p>
       </form>
     </div>
     {{ kpi_banner(kpi_rows, plan_label + " vs baseline") }}
@@ -31,7 +34,9 @@
 
   <div class="patients-toolbar">
     <form method="post" action="{{ url_for('extract_all') }}">
-      <button type="submit" class="btn btn--secondary">Extract constraints for all patients</button>
+      <button type="submit" class="btn btn--secondary" data-loading-text="Reading care notes for everyone — about 15 seconds…">
+        Extract constraints for all patients
+      </button>
     </form>
   </div>
 
@@ -55,7 +60,9 @@
 
         {% if not c.has_badges %}
           <form method="post" action="{{ url_for('extract_constraints', patient_id=p.id) }}">
-            <button type="submit" class="btn">Extract constraints</button>
+            <button type="submit" class="btn" data-loading-text="Reading care notes — about 5 seconds…">
+              Extract constraints
+            </button>
           </form>
         {% else %}
           <form method="post" action="{{ url_for('confirm_constraints', patient_id=p.id) }}" class="confirm-form">
@@ -66,8 +73,11 @@
               </label>
             {% endfor %}
             <div class="confirm-form__actions">
-              <button type="submit" class="btn">Save confirmations</button>
-              <button type="submit" formaction="{{ url_for('extract_constraints', patient_id=p.id) }}" class="btn btn--ghost">
+              <button type="submit" class="btn" data-loading-text="Solving routes — about 15 seconds…">
+                Save confirmations
+              </button>
+              <button type="submit" formaction="{{ url_for('extract_constraints', patient_id=p.id) }}" class="btn btn--ghost"
+                      data-loading-text="Reading care notes — about 5 seconds…">
                 Re-extract
               </button>
             </div>

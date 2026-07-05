@@ -40,8 +40,11 @@ import traceback
 from pathlib import Path
 
 from flask import Flask, redirect, render_template, request, url_for
+from werkzeug.exceptions import HTTPException
 
 from careroute import svgmap
+
+APP_ID = "careroute"
 
 # --------------------------------------------------------------------------
 # paths & constants
@@ -284,7 +287,10 @@ def create_app() -> Flask:
     def guard():
         """Populate state before any page renders; show a friendly
         'still building' screen instead of a stack trace if a sibling
-        contract module isn't ready yet."""
+        contract module isn't ready yet, or a friendly first-run screen if
+        no demo data exists at all yet."""
+        if STATE["scenario"] is None and not SCENARIO_PATH.exists():
+            return render_template("first_run.html")
         try:
             ensure_state()
         except Exception as exc:  # contract modules land concurrently
@@ -297,7 +303,11 @@ def create_app() -> Flask:
 
     @app.get("/healthz")
     def healthz():
-        return {"status": "ok"}
+        # Used by the port/launch contract to confirm "the thing on this
+        # port is really CareRoute" before a launcher opens a browser to it
+        # -- must work with no request state and before ensure_state() has
+        # ever run, so it deliberately does not call guard().
+        return {"app": APP_ID, "status": "ok"}
 
     @app.get("/")
     def index():
@@ -509,21 +519,58 @@ def create_app() -> Flask:
                     "dropped_n": len(plan.get("dropped") or []),
                 }
             )
+        # Per-metric deltas vs. baseline for the two CareRoute columns, so the
+        # table can color them green/red instead of showing bare numbers
+        # side by side (build_kpi_rows already knows which direction is
+        # "better" per metric via KPI_METRICS' higher_better flag).
+        delta_rows = {
+            key: {row["key"]: row for row in build_kpi_rows(STATE["kpis"], key)}
+            for key in ("careroute_ai", "careroute_no_ai")
+        }
         return render_template(
             "compare.html",
             scenario=scenario,
             columns=columns,
             metrics=KPI_METRICS,
             kpis=STATE["kpis"],
+            delta_rows=delta_rows,
             plan_labels=PLAN_LABELS,
             fmt=_fmt_num,
         )
+
+    @app.post("/setup")
+    def setup_demo():
+        """First-run only: the 'Set up demo data' button on first_run.html.
+        Generates the seeded scenario + notes and solves the first day's
+        plans, then lands on the Plan page like any returning visit would."""
+        seed = int(request.form.get("seed") or DEFAULT_SEED)
+        try:
+            ensure_state(force_regenerate=True, seed=seed)
+        except Exception as exc:  # contract modules land concurrently
+            return render_template(
+                "not_ready.html",
+                error=f"{type(exc).__name__}: {exc}",
+                trace=traceback.format_exc(),
+            )
+        return redirect(url_for("plan_page"))
 
     @app.post("/reset")
     def reset_demo():
         seed = int(request.form.get("seed") or DEFAULT_SEED)
         ensure_state(force_regenerate=True, seed=seed)
         return redirect(url_for("plan_page"))
+
+    @app.errorhandler(Exception)
+    def handle_unexpected_error(exc):
+        """Friendly error page for anything that slips past guard() and the
+        per-route try/excepts above -- no traceback ever reaches the
+        browser (unlike not_ready.html, which deliberately shows one, but
+        only for the known/expected "a contract module isn't ready yet"
+        condition during parallel development)."""
+        if isinstance(exc, HTTPException):
+            return exc
+        traceback.print_exc()  # server console only
+        return render_template("error.html"), 500
 
     return app
 

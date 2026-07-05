@@ -283,9 +283,11 @@ def reset_app_state():
 
 
 @pytest.fixture
-def client(tmp_path, monkeypatch):
-    """A Flask test client wired to a scratch data/ dir so tests never
-    touch the real data/scenario.json."""
+def fresh_client(tmp_path, monkeypatch):
+    """A Flask test client wired to a scratch data/ dir, with NO demo data
+    pre-seeded -- i.e. exactly what a genuinely first-ever visit sees. Use
+    this (instead of ``client``) for anything that needs to exercise the
+    first-run "Set up demo data" gate itself."""
     from careroute import app as app_module
 
     monkeypatch.setattr(app_module, "DATA_DIR", tmp_path)
@@ -295,3 +297,18 @@ def client(tmp_path, monkeypatch):
     flask_app.config.update(TESTING=True)
     with flask_app.test_client() as c:
         yield c
+
+
+@pytest.fixture
+def client(fresh_client):
+    """A Flask test client wired to a scratch data/ dir, with demo data
+    already set up -- i.e. what every visit after the very first one sees.
+    This is what nearly every UI smoke test wants: the app's first-run gate
+    (see ``app.guard()``) would otherwise intercept every page with the
+    "Set up demo data" screen before any of them get to assert on real
+    content, exactly like a fresh install would until someone clicks that
+    button once."""
+    from careroute import app as app_module
+
+    app_module.ensure_state()
+    yield fresh_client
