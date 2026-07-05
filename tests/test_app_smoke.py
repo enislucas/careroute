@@ -179,12 +179,14 @@ def test_not_ready_page_when_a_contract_module_is_missing(client, monkeypatch):
 
     monkeypatch.setitem(sys.modules, "careroute.kpi", None)
     # The shared `client` fixture already completed first-run setup (see its
-    # docstring), so ensure_state() would otherwise short-circuit as a no-op
-    # and never touch the now-broken kpi import. Clear the in-memory
-    # scenario (the on-disk data/scenario.json from that setup is left in
-    # place) so guard() redoes the full load -> recompute_plans() path and
-    # actually hits the missing module.
+    # docstring), so guard() would otherwise short-circuit on the cached
+    # state and never touch the now-broken kpi import. Clear BOTH the
+    # in-memory scenario and the cached plans (guard()'s fast/slow split
+    # only recomputes plans when they're missing) so the request redoes the
+    # full load -> recompute_plans() path and actually hits the missing
+    # module.
     app_module.STATE["scenario"] = None
+    app_module.STATE["plans"] = {}
     resp = client.get("/plan")
     assert resp.status_code == 200
     body = resp.data.decode("utf-8")

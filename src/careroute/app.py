@@ -206,20 +206,12 @@ def recompute_plans(time_limit_s: int = SOLVE_TIME_LIMIT_S, on_stage: Optional[C
         STATE["kpis"] = kpis
 
 
-def ensure_state(force_regenerate: bool = False, seed: int = DEFAULT_SEED,
-                  on_stage: Optional[Callable[[str], None]] = None) -> None:
-    """Load (or generate) the scenario + notes and make sure plans exist.
-    Idempotent and cheap once populated; safe to call at the top of every
-    request.
-
-    ``on_stage`` is forwarded to ``recompute_plans()`` and also used for
-    the (comparatively fast) generation step, for the same reason as
-    there -- see its docstring. The whole body still runs under
-    ``_state_lock`` (including the solve, when ``force_regenerate`` makes
-    this the expensive path): concurrent page views genuinely can't show
-    anything meaningful while the scenario itself is mid-regeneration, so
-    blocking them briefly is correct here, unlike the steady-state
-    re-solve case ``recompute_plans()`` optimizes for above."""
+def _load_scenario_state(force_regenerate: bool = False, seed: int = DEFAULT_SEED,
+                          on_stage: Optional[Callable[[str], None]] = None) -> None:
+    """The FAST half of :func:`ensure_state`: load (or generate) the scenario
+    + notes into STATE without solving any plans. Sub-second; safe to call
+    inline at the top of a request. Plan solving is the slow half and must go
+    through :func:`recompute_plans` (jobbed by ``guard()`` outside TESTING)."""
     with _state_lock:
         if STATE["scenario"] is not None and not force_regenerate:
             return
@@ -251,7 +243,22 @@ def ensure_state(force_regenerate: bool = False, seed: int = DEFAULT_SEED,
         STATE["extracted"] = {p["id"]: [] for p in scenario.get("patients", [])}
         STATE["ai_enabled"] = True
         STATE["disruption"] = None
+        if force_regenerate:
+            STATE["plans"] = {}
+            STATE["kpis"] = {}
 
+
+def ensure_state(force_regenerate: bool = False, seed: int = DEFAULT_SEED,
+                  on_stage: Optional[Callable[[str], None]] = None) -> None:
+    """Load (or generate) the scenario + notes and make sure plans exist.
+    Idempotent and cheap once populated.
+
+    NOTE: when plans are missing this call is EXPENSIVE (three route solves).
+    Request handlers must not call it inline for a first paint — ``guard()``
+    runs the slow half through the async job system instead. Job bodies and
+    the demo/reset routes (already jobbed) keep calling this directly."""
+    _load_scenario_state(force_regenerate=force_regenerate, seed=seed, on_stage=on_stage)
+    if force_regenerate or not STATE["plans"]:
         recompute_plans(on_stage=on_stage)
 
 
@@ -321,18 +328,60 @@ def create_app() -> Flask:
         """Populate state before any page renders; show a friendly
         'still building' screen instead of a stack trace if a sibling
         contract module isn't ready yet, or a friendly first-run screen if
-        no demo data exists at all yet."""
+        no demo data exists at all yet.
+
+        The scenario/notes load is fast and happens inline. The FIRST plan
+        solve after a boot is slow (three route solves) — outside TESTING it
+        runs as a background job with the standard loading screen instead of
+        blocking this request for 20-60s (a first page view used to hang)."""
         if STATE["scenario"] is None and not SCENARIO_PATH.exists():
             return render_template("first_run.html")
         try:
-            ensure_state()
+            _load_scenario_state()
         except Exception as exc:  # contract modules land concurrently
             return render_template(
                 "not_ready.html",
                 error=f"{type(exc).__name__}: {exc}",
                 trace=traceback.format_exc(),
             )
-        return None
+        if STATE["plans"]:
+            return None
+
+        if app.config.get("TESTING"):
+            try:
+                recompute_plans()
+            except Exception as exc:
+                return render_template(
+                    "not_ready.html",
+                    error=f"{type(exc).__name__}: {exc}",
+                    trace=traceback.format_exc(),
+                )
+            return None
+
+        # Plans missing outside TESTING: reuse a live warm-up job if one is
+        # already running (second tab / impatient reload), else start one.
+        with _state_lock:
+            live_id = STATE.get("plans_job_id")
+            live = jobs.get_job(live_id) if live_id else None
+            if live is not None and live["state"] == "running":
+                return redirect(url_for("job_loading_page", job_id=live_id))
+
+        def work(set_stage):
+            try:
+                recompute_plans(on_stage=set_stage)
+            finally:
+                with _state_lock:
+                    STATE["plans_job_id"] = None
+
+        job_id = jobs.start_job(
+            work, request.path,
+            initial_stage="Solving today's routes for the first time...",
+            reassurance=("First load computes three plans (CareRoute AI, AI-off, "
+                         "dispatcher baseline) — up to a minute. After this, pages are instant."),
+        )
+        with _state_lock:
+            STATE["plans_job_id"] = job_id
+        return redirect(url_for("job_loading_page", job_id=job_id))
 
     def _run_job(work, redirect_to: str, *, initial_stage: str = "Starting...",
                  reassurance: Optional[str] = None):
